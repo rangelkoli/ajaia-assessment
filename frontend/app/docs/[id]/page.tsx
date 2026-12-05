@@ -1,13 +1,40 @@
 "use client";
 
-import { EditorContent, getSchema, useEditor, useEditorState, type ChainedCommands } from "@tiptap/react";
+import {
+  EditorContent,
+  Extension,
+  getSchema,
+  useEditor,
+  useEditorState,
+  type ChainedCommands,
+  type Editor,
+} from "@tiptap/react";
+import { BubbleMenu } from "@tiptap/react/menus";
+import { PluginKey } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
 import Collaboration from "@tiptap/extension-collaboration";
 import CollaborationCaret from "@tiptap/extension-collaboration-caret";
+import { Link as LinkMark } from "@tiptap/extension-link";
+import { TaskItem, TaskList } from "@tiptap/extension-list";
+import { TextAlign } from "@tiptap/extension-text-align";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { Fragment, useEffect, useEffectEvent, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  type CSSProperties,
+  type FormEvent,
+  type ReactNode,
+} from "react";
+import {
+  AlignCenter,
+  AlignJustify,
+  AlignLeft,
+  AlignRight,
   Bold,
   CloudAlert,
   CloudCheck,
@@ -15,18 +42,22 @@ import {
   Code,
   FileText,
   Italic,
+  Link2,
   List,
+  ListChecks,
   ListOrdered,
   LoaderCircle,
   Lock,
   LogOut,
   Minus,
+  Pencil,
   Quote,
   Redo2,
   SquareCode,
   Strikethrough,
   Underline,
   Undo2,
+  Unlink,
   Users,
   type LucideIcon,
 } from "lucide-react";
@@ -82,6 +113,37 @@ const TEXT_STYLES = [
   { label: "Heading 3", level: 3, shortcut: "Mod-Alt-3" },
 ] as const;
 
+const ALIGNS = [
+  { label: "Align left", icon: AlignLeft, shortcut: "Mod-Shift-L", value: "left" },
+  { label: "Align center", icon: AlignCenter, shortcut: "Mod-Shift-E", value: "center" },
+  { label: "Align right", icon: AlignRight, shortcut: "Mod-Shift-R", value: "right" },
+  { label: "Justify", icon: AlignJustify, shortcut: "Mod-Shift-J", value: "justify" },
+] as const;
+
+// View mode is not a state of its own: it is "closed" while the selection sits in a link.
+type LinkUi = { kind: "closed" } | { kind: "editing"; draft: string; error?: string };
+const LINK_CLOSED: LinkUi = { kind: "closed" };
+const LINK_MENU = new PluginKey("linkMenu");
+const LINK_MENU_OPTIONS = { placement: "bottom-start" } as const;
+const LINK_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);
+
+// Collaborators can add links that others click, so every href written to the doc passes through here.
+function normalizeHref(input: string): string | null {
+  const text = input.trim();
+  if (!text) return null;
+  // A digit after the colon is a port ("localhost:3000"), not a scheme.
+  const candidate = /^[a-z][a-z\d+.-]*:(?!\d)/i.test(text)
+    ? text
+    : /^[^\s@/]+@[^\s@/]+\.[^\s@/]+$/.test(text)
+      ? `mailto:${text}`
+      : `https://${text}`;
+  try {
+    return LINK_PROTOCOLS.has(new URL(candidate).protocol) ? candidate : null;
+  } catch {
+    return null;
+  }
+}
+
 type Zoom = "fit" | number;
 const ZOOMS: Zoom[] = ["fit", 0.5, 0.75, 0.9, 1, 1.25, 1.5, 2];
 const PAGE_PX = 816;
@@ -101,8 +163,23 @@ const AUTOSAVE_DELAY_MS = 800;
 const AUTOSAVE_RETRY_MS = 5000;
 
 const STICKY = "sticky top-0 z-10 border-b bg-background";
+const TOOL_BUTTON =
+  "grid size-8 place-items-center rounded-md text-foreground/80 outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-40 disabled:hover:bg-transparent aria-pressed:bg-primary/10 aria-pressed:text-primary";
 
-const extensions = [StarterKit.configure({ link: false, undoRedo: false }), Pagination];
+const extensions = [
+  StarterKit.configure({ link: false, undoRedo: false }),
+  // Link makes the mark inclusive when autolink is on, so text typed after a link would join it.
+  LinkMark.extend({ inclusive: false }).configure({
+    openOnClick: false,
+    autolink: true,
+    linkOnPaste: true,
+    defaultProtocol: "https",
+  }),
+  TaskList,
+  TaskItem.configure({ nested: true }),
+  TextAlign.configure({ types: ["heading", "paragraph"] }),
+  Pagination,
+];
 const schema = getSchema(extensions);
 
 const errorMessage = (error: unknown) => (error instanceof Error ? error.message : "Something went wrong.");
@@ -488,12 +565,28 @@ function DocBody({
   onContentError: () => void;
 }) {
   const [zoom, setZoom] = useState<Zoom>("fit");
+  const [linkUi, setLinkUi] = useState<LinkUi>(LINK_CLOSED);
+  const linkInput = useRef<HTMLInputElement>(null);
+
+  // The Mod-K shortcut captures this once, at editor creation; it is safe because it only uses the stable setter.
+  const openLink = (ed: Editor) => {
+    if (!ed.isEditable) return false;
+    setLinkUi({ kind: "editing", draft: ed.getAttributes("link").href ?? "" });
+    return true;
+  };
+
   const editor = useEditor(
     {
       extensions: [
         ...extensions,
         Collaboration.configure({ document: collab.ydoc }),
         CollaborationCaret.configure({ provider: collab.provider, user }),
+        Extension.create({
+          name: "linkShortcut",
+          addKeyboardShortcuts() {
+            return { "Mod-k": () => openLink(this.editor) };
+          },
+        }),
       ],
       immediatelyRender: false,
       enableContentCheck: true,
@@ -527,6 +620,10 @@ function DocBody({
         codeBlock: editor.isActive("codeBlock"),
         bulletList: editor.isActive("bulletList"),
         orderedList: editor.isActive("orderedList"),
+        taskList: editor.isActive("taskList"),
+        align: editor.state.selection.$from.parent.attrs.textAlign as string | null | undefined,
+        link: editor.isActive("link"),
+        href: editor.getAttributes("link").href as string | undefined,
         canUndo: editor.can().undo(),
         canRedo: editor.can().redo(),
         pages: pageCount(editor),
@@ -542,6 +639,57 @@ function DocBody({
     if (editor) command(editor.chain().focus()).run();
   };
 
+  const linkForm = editable && linkUi.kind === "editing" ? linkUi : null;
+  const editingLink = linkForm !== null;
+  const showLinkMenu = useCallback(({ editor }: { editor: Editor }) => editingLink || editor.isActive("link"), [editingLink]);
+
+  // Opening or closing the form changes no selection, so the bubble plugin would not re-check on its own.
+  // Its "show" meta skips positioning, hence the explicit updatePosition.
+  useEffect(() => {
+    if (!editor) return;
+    const metas = editingLink || editor.isActive("link") ? ["show", "updatePosition"] : ["hide"];
+    for (const meta of metas) editor.view.dispatch(editor.state.tr.setMeta(LINK_MENU, meta));
+    // autoFocus fires while the bubble is still detached from the document, so focus once it is shown.
+    if (editingLink) {
+      linkInput.current?.focus();
+      linkInput.current?.select();
+    }
+  }, [editor, editingLink]);
+
+  // Clicking or arrowing elsewhere dismisses the form; a selection mapped through a remote edit does not.
+  useEffect(() => {
+    if (!editor) return;
+    const dismiss = ({ transaction }: { transaction: { docChanged: boolean } }) => {
+      if (!transaction.docChanged) setLinkUi((ui) => (ui.kind === "closed" ? ui : LINK_CLOSED));
+    };
+    editor.on("selectionUpdate", dismiss);
+    return () => {
+      editor.off("selectionUpdate", dismiss);
+    };
+  }, [editor]);
+
+  const closeLink = () => {
+    setLinkUi(LINK_CLOSED);
+    editor?.commands.focus();
+  };
+
+  const applyLink = (e: FormEvent) => {
+    e.preventDefault();
+    if (!editor || !linkForm) return;
+    const href = normalizeHref(linkForm.draft);
+    if (linkForm.draft.trim() && !href) {
+      setLinkUi({ ...linkForm, error: "Enter a web or email address" });
+      return;
+    }
+    const chain = editor.chain().focus();
+    if (!href) chain.extendMarkRange("link").unsetLink();
+    else if (editor.state.selection.empty && !editor.isActive("link"))
+      chain.insertContent({ type: "text", text: href, marks: [{ type: "link", attrs: { href } }] });
+    else chain.extendMarkRange("link").setLink({ href });
+    chain.run();
+    setLinkUi(LINK_CLOSED);
+  };
+
   const history: Tool[] = [
     { label: "Undo", icon: Undo2, shortcut: "Mod-Z", disabled: !state?.canUndo, onClick: run((c) => c.undo()) },
     { label: "Redo", icon: Redo2, shortcut: "Mod-Shift-Z", disabled: !state?.canRedo, onClick: run((c) => c.redo()) },
@@ -553,9 +701,19 @@ function DocBody({
     { label: "Strikethrough", icon: Strikethrough, shortcut: "Mod-Shift-S", active: !!state?.strike, onClick: run((c) => c.toggleStrike()) },
     { label: "Inline code", icon: Code, shortcut: "Mod-E", active: !!state?.code, onClick: run((c) => c.toggleCode()) },
   ];
+  const align = ALIGNS.find((a) => a.value === state?.align)?.value ?? "left";
+  const aligns: Tool[] = ALIGNS.map(({ value, ...tool }) => ({
+    ...tool,
+    active: align === value,
+    onClick: run((c) => c.setTextAlign(value)),
+  }));
   const lists: Tool[] = [
     { label: "Bullet list", icon: List, shortcut: "Mod-Shift-8", active: !!state?.bulletList, onClick: run((c) => c.toggleBulletList()) },
     { label: "Numbered list", icon: ListOrdered, shortcut: "Mod-Shift-7", active: !!state?.orderedList, onClick: run((c) => c.toggleOrderedList()) },
+    { label: "Checklist", icon: ListChecks, shortcut: "Mod-Shift-9", active: !!state?.taskList, onClick: run((c) => c.toggleTaskList()) },
+  ];
+  const link: Tool[] = [
+    { label: "Link", icon: Link2, shortcut: "Mod-K", active: !!state?.link, onClick: () => editor && openLink(editor) },
   ];
   const blocks: Tool[] = [
     { label: "Quote", icon: Quote, shortcut: "Mod-Shift-B", active: !!state?.blockquote, onClick: run((c) => c.toggleBlockquote()) },
@@ -575,7 +733,7 @@ function DocBody({
         // Keeps focus and selection in the editor, so a click never blurs it the way it would in a form.
         onMouseDown={(e) => e.preventDefault()}
         onClick={onClick}
-        className="grid size-8 place-items-center rounded-md text-foreground/80 outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-40 disabled:hover:bg-transparent aria-pressed:bg-primary/10 aria-pressed:text-primary"
+        className={TOOL_BUTTON}
       >
         <Icon aria-hidden className="size-4" />
       </button>
@@ -620,7 +778,9 @@ function DocBody({
       ))}
     </select>,
     buttons(marks),
+    buttons(aligns),
     buttons(lists),
+    buttons(link),
     buttons(blocks),
   ];
 
@@ -657,6 +817,80 @@ function DocBody({
             </div>
           ))}
           <EditorContent editor={editor} className="relative" />
+          {editor && (
+            <BubbleMenu
+              editor={editor}
+              pluginKey={LINK_MENU}
+              shouldShow={showLinkMenu}
+              options={LINK_MENU_OPTIONS}
+              className="flex items-center gap-1 rounded-lg border bg-popover p-1 text-sm text-popover-foreground shadow-md"
+            >
+              {linkForm ? (
+                <form
+                  onSubmit={applyLink}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") closeLink();
+                  }}
+                  className="flex flex-col gap-1"
+                >
+                  <div className="flex items-center gap-1">
+                    <input
+                      ref={linkInput}
+                      aria-label="Link URL"
+                      aria-invalid={!!linkForm.error}
+                      placeholder="Paste or type a link"
+                      value={linkForm.draft}
+                      onChange={(e) => setLinkUi({ kind: "editing", draft: e.target.value })}
+                      className="h-7 w-64 rounded-md border bg-transparent px-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/50 aria-invalid:border-destructive"
+                    />
+                    <Button type="submit" size="sm">
+                      Apply
+                    </Button>
+                  </div>
+                  {linkForm.error && (
+                    <p role="alert" className="px-1 text-xs text-destructive">
+                      {linkForm.error}
+                    </p>
+                  )}
+                </form>
+              ) : (
+                state?.link && (
+                  <>
+                    <a
+                      href={normalizeHref(state.href ?? "") ?? undefined}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="max-w-60 truncate px-2 text-primary underline-offset-4 hover:underline"
+                    >
+                      {state.href}
+                    </a>
+                    {editable && (
+                      <>
+                        <button
+                          type="button"
+                          aria-label="Edit link"
+                          title="Edit link"
+                          onClick={() => openLink(editor)}
+                          className={TOOL_BUTTON}
+                        >
+                          <Pencil aria-hidden className="size-4" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Remove link"
+                          title="Remove link"
+                          onClick={run((c) => c.extendMarkRange("link").unsetLink())}
+                          className={TOOL_BUTTON}
+                        >
+                          <Unlink aria-hidden className="size-4" />
+                        </button>
+                      </>
+                    )}
+                  </>
+                )
+              )}
+            </BubbleMenu>
+          )}
         </div>
       </div>
     </>
