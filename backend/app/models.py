@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 
+from sqlalchemy import JSON, Column
 from sqlmodel import Field, SQLModel
 
 CURSOR_COLORS = ("#2563eb", "#9333ea", "#db2777", "#dc2626", "#c2410c", "#15803d", "#0e7490", "#4338ca")
@@ -22,6 +23,7 @@ class Document(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     owner_id: int = Field(foreign_key="user.id", index=True)
     title: str
+    content: dict | None = Field(default=None, sa_column=Column(JSON))
     ydoc_state: bytes | None = None
     seed_html: str | None = None
     created_at: datetime = Field(default_factory=utcnow)

@@ -9,6 +9,7 @@ from sqlmodel import Session, SQLModel
 from app.config import Settings, load_settings
 from app.db import make_engine
 from app.routes.auth import router as auth_router
+from app.routes.documents import router as documents_router
 from app.security import LoginRateLimiter
 from app.seed import seed
 
@@ -39,6 +40,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_headers=["Authorization", "Content-Type"],
     )
     app.include_router(auth_router)
+    app.include_router(documents_router)
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(_request: Request, error: RequestValidationError) -> JSONResponse:
