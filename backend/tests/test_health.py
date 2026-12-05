@@ -1,8 +1,26 @@
-from fastapi.testclient import TestClient
+import pytest
+from sqlalchemy import inspect
 
-from app.main import create_app
+from app.config import load_settings
 
 
-def test_health():
-    with TestClient(create_app()) as client:
-        assert client.get("/health").json() == {"ok": True}
+def test_health(client):
+    assert client.get("/health").json() == {"ok": True}
+
+
+def test_tables_created(client):
+    tables = set(inspect(client.app.state.engine).get_table_names())
+    assert {"user", "document", "documentshare"} <= tables
+
+
+def test_missing_secret_key_fails(monkeypatch):
+    monkeypatch.delenv("SECRET_KEY", raising=False)
+    with pytest.raises(RuntimeError, match="SECRET_KEY is required"):
+        load_settings()
+
+
+@pytest.mark.parametrize("raw", ["postgresql://u:p@h/db", "postgres://u:p@h/db"])
+def test_postgres_url_normalized(monkeypatch, raw):
+    monkeypatch.setenv("SECRET_KEY", "x")
+    monkeypatch.setenv("DATABASE_URL", raw)
+    assert load_settings().database_url == "postgresql+psycopg://u:p@h/db"
