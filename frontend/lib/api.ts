@@ -224,6 +224,10 @@ export async function convertFile(file: File): Promise<string> {
   return payload.html;
 }
 
+export async function deleteDocument(id: number): Promise<void> {
+  await api(`/documents/${id}`, { method: "DELETE" });
+}
+
 export async function listShares(id: number, signal?: AbortSignal): Promise<ShareRecipient[]> {
   const payload = await api(`/documents/${id}/shares`, { signal });
   if (!Array.isArray(payload)) throw unexpectedResponse();

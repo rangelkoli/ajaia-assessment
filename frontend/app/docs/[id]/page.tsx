@@ -35,6 +35,7 @@ import {
   Redo2,
   SquareCode,
   Strikethrough,
+  Trash2,
   Underline,
   Undo2,
   Users,
@@ -75,7 +76,7 @@ type SavePhase =
   | { kind: "saving" }
   | { kind: "error"; message: string; retryable: boolean };
 
-type Connection = "connecting" | "live" | "offline" | "revoked" | "unauthorized";
+type Connection = "connecting" | "live" | "offline" | "revoked" | "deleted" | "unauthorized";
 
 type Status = { label: string; icon: LucideIcon };
 
@@ -85,6 +86,7 @@ const CONNECTION: Record<Connection, Status & { canEdit: boolean; atRisk: boolea
   live: { label: "Live", icon: CloudCheck, canEdit: true, atRisk: false },
   offline: { label: "Offline, reconnecting…", icon: CloudOff, canEdit: true, atRisk: true },
   revoked: { label: "Access removed", icon: Lock, canEdit: false, atRisk: false },
+  deleted: { label: "Deleted", icon: Trash2, canEdit: false, atRisk: false },
   unauthorized: { label: "Signed out", icon: LogOut, canEdit: false, atRisk: false },
 };
 
@@ -120,6 +122,12 @@ const formatShortcut = (shortcut: string, mac: boolean) =>
     : shortcut.replace("Mod", "Ctrl").replaceAll("-", "+");
 
 const AUTH_EXPIRED = 4401;
+const DOCUMENT_DELETED = 4404;
+
+const CLOSED_MESSAGE: Partial<Record<Connection, string>> = {
+  revoked: "The owner removed your access to this document.",
+  deleted: "This document was deleted.",
+};
 const AUTOSAVE_DELAY_MS = 800;
 const AUTOSAVE_RETRY_MS = 5000;
 
@@ -252,6 +260,7 @@ function DocEditor({
   const isOwner = doc.owner.id === account.id;
   const shareCount = doc.share_count;
   const { canEdit, atRisk } = CONNECTION[connection];
+  const closedMessage = CLOSED_MESSAGE[connection];
   const unsynced = collab !== null && atRisk;
   const presence = usePresence(collab?.provider.awareness ?? null, account.id);
   // An idle rename flushes on leave; only an in-flight or failed one can be lost.
@@ -295,7 +304,7 @@ function DocEditor({
         setConnection("unauthorized");
         expireSession(token);
       } else {
-        setConnection("revoked");
+        setConnection(code === DOCUMENT_DELETED ? "deleted" : "revoked");
       }
     });
     return () => {
@@ -422,7 +431,7 @@ function DocEditor({
             </Button>
           </>
         ) : (
-          connection !== "revoked" && (
+          !closedMessage && (
             <span
               title="Shared with you. Only the owner can rename or share this document"
               className="inline-flex items-center gap-1.5 rounded-full bg-muted py-1 pr-1 pl-1 text-xs text-muted-foreground sm:pr-2.5"
@@ -442,7 +451,7 @@ function DocEditor({
     </div>
   );
 
-  const alerts = (connection === "revoked" || unreadable || onRetryRefresh) && (
+  const alerts = (closedMessage || unreadable || onRetryRefresh) && (
     <div className="flex flex-col gap-2 bg-muted px-4 pt-4">
       {onRetryRefresh && (
         <Alert variant="destructive" className="mx-auto max-w-[816px]">
@@ -454,10 +463,10 @@ function DocEditor({
           </AlertDescription>
         </Alert>
       )}
-      {connection === "revoked" && (
+      {closedMessage && (
         <Alert variant="destructive" className="mx-auto max-w-[816px]">
           <AlertDescription className="flex items-center justify-between gap-4">
-            The owner removed your access to this document.
+            {closedMessage}
             <Link href="/" className="shrink-0 font-medium underline underline-offset-4">
               Back to all documents
             </Link>
@@ -489,7 +498,7 @@ function DocEditor({
         <>
           <div className={STICKY}>{header}</div>
           {alerts}
-          {connection !== "revoked" && (
+          {!closedMessage && (
             <p className="flex-1 bg-muted px-4 py-6 text-center text-sm text-muted-foreground">Loading document…</p>
           )}
         </>
