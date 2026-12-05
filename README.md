@@ -29,3 +29,9 @@ Use "Import file" on the dashboard to turn a `.txt`, `.md`, or `.docx` file of u
 Imports keep headings 1 to 3, bold, italic, underline, strikethrough, lists, block quotes, code, and horizontal rules. Images, links, tables, and other formatting are dropped. Text inside them is kept where possible.
 
 Other file types are rejected, as are files over 2 MB and files that are empty or can't be read. Text files must be UTF-8.
+
+## Presence
+
+An open document shows who else has it open as a row of avatars above the title. A pulsing ring around an avatar means that person typed in the document in the last few seconds. Each tab holds a WebSocket to `/ws/documents/{id}`, and removing someone's access closes theirs right away.
+
+Presence lives in the backend's memory, so it only works with a single backend instance.

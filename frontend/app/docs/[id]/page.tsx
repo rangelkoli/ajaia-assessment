@@ -15,10 +15,12 @@ import { Users } from "lucide-react";
 import { ApiError, getDocument, getToken, renameDocument, saveContent, type Document } from "@/lib/api";
 import { initials, shareCountLabel } from "@/lib/format";
 import { Pagination, pageCount } from "@/lib/pagination";
+import { usePresence } from "@/lib/presence";
 import { useMe } from "@/lib/useMe";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { PresenceAvatars } from "@/components/presence-avatars";
 import { ShareDialog } from "@/components/share-dialog";
 
 type LoadState =
@@ -119,6 +121,7 @@ function DocLoader({ accountId, dirtyRef }: { accountId: number; dirtyRef: RefOb
         <DocEditor
           key={load.doc.id}
           doc={load.doc}
+          accountId={accountId}
           isOwner={load.doc.owner.id === accountId}
           dirtyRef={dirtyRef}
           onShareCountChange={(count) =>
@@ -136,11 +139,13 @@ function DocLoader({ accountId, dirtyRef }: { accountId: number; dirtyRef: RefOb
 
 function DocEditor({
   doc,
+  accountId,
   isOwner,
   dirtyRef,
   onShareCountChange,
 }: {
   doc: Document;
+  accountId: number;
   isOwner: boolean;
   dirtyRef: RefObject<boolean>;
   onShareCountChange: (count: number) => void;
@@ -161,6 +166,7 @@ function DocEditor({
   const titleDirty = title.trim() !== server.title;
   const dirty = bodyDirty || titleDirty;
   const shareCount = doc.share_count;
+  const presence = usePresence(doc.id, accountId);
 
   const editor = useEditor({
     extensions: [StarterKit.configure({ link: false }), Pagination],
@@ -184,6 +190,7 @@ function DocEditor({
       draft.current = editor.getJSON();
       setBodyDirty(JSON.stringify(draft.current) !== acked.current);
       setEdits((n) => n + 1);
+      presence.announceEditing();
     },
   });
 
@@ -353,10 +360,13 @@ function DocEditor({
               </Badge>
               <span className="text-xs text-muted-foreground">{shareCountLabel(shareCount)}</span>
             </div>
-            <Button type="button" variant="outline" size="sm" onClick={() => setShareOpen(true)}>
-              <Users className="size-3.5" />
-              {shareCount > 0 ? `Share (${shareCount})` : "Share"}
-            </Button>
+            <div className="flex min-w-0 items-center gap-3">
+              <PresenceAvatars viewers={presence.viewers} editing={presence.editing} />
+              <Button type="button" variant="outline" size="sm" onClick={() => setShareOpen(true)}>
+                <Users className="size-3.5" />
+                {shareCount > 0 ? `Share (${shareCount})` : "Share"}
+              </Button>
+            </div>
           </>
         ) : (
           <>
@@ -376,19 +386,25 @@ function DocEditor({
                 Owned by {server.owner.name}
               </span>
             </div>
-            <span
-              className="text-xs text-muted-foreground"
-              title="Only the owner can rename or share this document"
-            >
-              Can edit
-            </span>
+            <div className="flex min-w-0 items-center gap-3">
+              <PresenceAvatars viewers={presence.viewers} editing={presence.editing} />
+              <span
+                className="shrink-0 text-xs text-muted-foreground"
+                title="Only the owner can rename or share this document"
+              >
+                Can edit
+              </span>
+            </div>
           </>
         )}
       </div>
       <div className="flex items-center gap-4">
         <input
           value={title}
-          onChange={(e) => setTitleDraft(e.target.value)}
+          onChange={(e) => {
+            setTitleDraft(e.target.value);
+            presence.announceEditing();
+          }}
           readOnly={!isOwner}
           title={isOwner ? undefined : "Only the owner can rename this document"}
           aria-label="Document title"
