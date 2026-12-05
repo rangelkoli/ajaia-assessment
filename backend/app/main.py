@@ -8,8 +8,10 @@ from sqlmodel import Session, SQLModel
 
 from app.config import Settings, load_settings
 from app.db import add_document_content_column, make_engine
+from app.presence import PresenceHub
 from app.routes.auth import router as auth_router
 from app.routes.documents import router as documents_router
+from app.routes.presence import router as presence_router
 from app.routes.shares import router as shares_router
 from app.security import LoginRateLimiter
 from app.seed import seed
@@ -30,6 +32,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.settings = settings
             app.state.engine = engine
             app.state.login_limiter = LoginRateLimiter()
+            app.state.presence = PresenceHub()
             yield
         finally:
             engine.dispose()
@@ -44,6 +47,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(auth_router)
     app.include_router(documents_router)
     app.include_router(shares_router)
+    app.include_router(presence_router)
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(_request: Request, error: RequestValidationError) -> JSONResponse:

@@ -1,7 +1,8 @@
 from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+import anyio
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, field_serializer
 from sqlalchemy import delete
 from sqlalchemy.exc import IntegrityError
@@ -67,7 +68,9 @@ def create_share(document_id: int, body: ShareCreate, user: CurrentUser, session
 
 
 @router.delete("/{user_id}", status_code=204)
-def delete_share(document_id: int, user_id: int, user: CurrentUser, session: DbSession) -> Response:
+def delete_share(
+    request: Request, document_id: int, user_id: int, user: CurrentUser, session: DbSession
+) -> Response:
     document = owned_document(session, document_id, user, action="remove access to this document")
     if not is_valid_pg_int(user_id):
         raise HTTPException(404, "Share not found")
@@ -80,4 +83,5 @@ def delete_share(document_id: int, user_id: int, user: CurrentUser, session: DbS
     if result.rowcount == 0:
         raise HTTPException(404, "Share not found")
     session.commit()
+    anyio.from_thread.run(request.app.state.presence.kick, document.id, user_id)
     return Response(status_code=204)
