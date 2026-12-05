@@ -9,7 +9,7 @@ from app.main import create_app
 def settings() -> Settings:
     return Settings(
         database_url="sqlite://",
-        secret_key="test-secret",
+        secret_key="test-signing-key-at-least-32-bytes",
         cors_origin="http://localhost:3000",
         demo_password="demo-pass-123",
     )

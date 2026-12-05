@@ -2,6 +2,8 @@ from datetime import datetime, timezone
 
 from sqlmodel import Field, SQLModel
 
+CURSOR_COLORS = ("#2563eb", "#9333ea", "#db2777", "#dc2626", "#c2410c", "#15803d", "#0e7490", "#4338ca")
+
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
