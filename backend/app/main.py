@@ -7,8 +7,9 @@ from fastapi.responses import JSONResponse
 from sqlmodel import Session, SQLModel
 
 from app.config import Settings, load_settings
-from app.db import make_engine
+from app.db import add_document_content_column, make_engine
 from app.routes.auth import router as auth_router
+from app.routes.documents import router as documents_router
 from app.security import LoginRateLimiter
 from app.seed import seed
 
@@ -19,9 +20,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         engine = make_engine(settings.database_url)
-        # ponytail: create_all, no migrations; add Alembic once the schema changes after launch
+        # ponytail: create_all plus one hand-rolled column add; switch to Alembic at the next schema change
         try:
             SQLModel.metadata.create_all(engine)
+            add_document_content_column(engine)
             with Session(engine) as session:
                 seed(session, settings.demo_password)
             app.state.settings = settings
@@ -39,6 +41,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_headers=["Authorization", "Content-Type"],
     )
     app.include_router(auth_router)
+    app.include_router(documents_router)
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(_request: Request, error: RequestValidationError) -> JSONResponse:
