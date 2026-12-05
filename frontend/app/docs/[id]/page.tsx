@@ -10,8 +10,9 @@ import {
 import StarterKit from "@tiptap/starter-kit";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useEffect, useEffectEvent, useRef, useState, type RefObject } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { ApiError, getDocument, getToken, renameDocument, saveContent, type Document } from "@/lib/api";
+import { Pagination, pageCount } from "@/lib/pagination";
 import { useMe } from "@/lib/useMe";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -34,7 +35,7 @@ export default function DocPage() {
   const dirtyRef = useRef(false);
 
   return (
-    <main className="mx-auto w-full max-w-3xl px-6 py-8">
+    <main className="mx-auto w-full max-w-[60rem] px-6 py-8">
       <Link
         href="/"
         onClick={(e) => {
@@ -131,13 +132,18 @@ function DocEditor({ doc, canRename, dirtyRef }: { doc: Document; canRename: boo
   const dirty = bodyDirty || titleDirty;
 
   const editor = useEditor({
-    extensions: [StarterKit.configure({ link: false })],
+    extensions: [StarterKit.configure({ link: false }), Pagination],
     // Server-converted HTML is seeded here because only the client has the editor schema.
     content: doc.seed_html ?? doc.content,
     immediatelyRender: false,
     enableContentCheck: true,
     onContentError: () => setUnreadable(true),
-    editorProps: { attributes: { "aria-label": "Document body" } },
+    editorProps: {
+      attributes: { "aria-label": "Document body" },
+      // Keeps the caret clear of the sticky toolbar.
+      scrollMargin: { top: 80, bottom: 16, left: 0, right: 0 },
+      scrollThreshold: { top: 80, bottom: 16, left: 0, right: 0 },
+    },
     // Next's Activity hides this page on navigation; TipTap then destroys and recreates the editor from `content`.
     onCreate: ({ editor }) => {
       acked.current ??= JSON.stringify(editor.getJSON());
@@ -186,8 +192,11 @@ function DocEditor({ doc, canRename, dirtyRef }: { doc: Document; canRename: boo
         orderedList: editor.isActive("orderedList"),
         canUndo: editor.can().undo(),
         canRedo: editor.can().redo(),
+        pages: pageCount(editor),
       },
   });
+
+  const pages = state?.pages ?? 1;
 
   async function save() {
     if (!dirty || unreadable || phase.kind === "saving") return;
@@ -344,7 +353,22 @@ function DocEditor({ doc, canRename, dirtyRef }: { doc: Document; canRename: boo
           <AlertDescription>This document&apos;s content can&apos;t be displayed.</AlertDescription>
         </Alert>
       )}
-      <EditorContent editor={editor} className="mt-4" />
+      <div className="mt-4 rounded-lg bg-muted p-2 sm:p-6">
+        <div
+          className="doc-pages relative mx-auto w-[min(816px,100%)] [container-type:inline-size]"
+          style={{ "--pages": pages } as CSSProperties}
+        >
+          {Array.from({ length: pages }, (_, i) => (
+            <div
+              key={i}
+              aria-hidden
+              className="absolute inset-x-0 h-[calc(var(--u)*11)] bg-card shadow-sm ring-1 ring-foreground/10"
+              style={{ top: `calc(${i} * (var(--u) * 11 + 16px))` }}
+            />
+          ))}
+          <EditorContent editor={editor} className="relative" />
+        </div>
+      </div>
     </div>
   );
 }
