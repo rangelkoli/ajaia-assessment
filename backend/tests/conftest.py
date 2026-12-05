@@ -35,3 +35,8 @@ def alice(client, settings):
 @pytest.fixture
 def bob(client, settings):
     return auth(client, "bob@ajaia.test", settings.demo_password)
+
+
+@pytest.fixture
+def carol(client, settings):
+    return auth(client, "carol@ajaia.test", settings.demo_password)

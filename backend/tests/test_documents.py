@@ -8,8 +8,8 @@ from fastapi.testclient import TestClient
 from sqlmodel import Session
 
 from app.main import create_app
-from conftest import auth
 from app.models import Document, DocumentShare
+from tests.conftest import auth
 
 EMPTY = {"type": "doc", "content": [{"type": "paragraph"}]}
 CONTENT = {
@@ -52,11 +52,13 @@ def test_requires_token(client):
 
 
 def test_create_then_list_as_owned(client, alice):
+    alice_me = client.get("/me", headers=alice).json()
     doc = create(client, alice)
     assert doc["title"] == "Untitled document"
     assert doc["content"] == EMPTY
     assert doc["seed_html"] is None
-    assert doc["owner_id"] == client.get("/me", headers=alice).json()["id"]
+    assert doc["owner"] == alice_me
+    assert doc["share_count"] == 0
     assert_utc(doc["updated_at"])
     newer = create(client, alice, title="  Notes  ")
     assert newer["title"] == "Notes"
@@ -64,7 +66,13 @@ def test_create_then_list_as_owned(client, alice):
     listing = client.get("/documents", headers=alice).json()
     owned_ids = [item["id"] for item in listing["owned"]]
     assert owned_ids[:2] == [newer["id"], doc["id"]]
-    assert listing["owned"][0] == {"id": newer["id"], "title": "Notes", "updated_at": newer["updated_at"]}
+    assert listing["owned"][0] == {
+        "id": newer["id"],
+        "title": "Notes",
+        "owner": alice_me,
+        "share_count": 0,
+        "updated_at": newer["updated_at"],
+    }
     assert listing["shared"] == []
 
 
@@ -88,8 +96,13 @@ def test_save_round_trip(client, alice):
 
 
 def test_seeded_document_returns_seed_html_until_content_saved(client, alice):
+    alice_me = client.get("/me", headers=alice).json()
     seeded = client.get("/documents", headers=alice).json()["owned"][0]
+    assert seeded["owner"] == alice_me
+    assert seeded["share_count"] == 1
     doc = client.get(f"/documents/{seeded['id']}", headers=alice).json()
+    assert doc["owner"] == alice_me
+    assert doc["share_count"] == 1
     assert doc["content"] == EMPTY
     assert doc["seed_html"].startswith("<p>This document is shared with Bob.")
 
@@ -125,19 +138,30 @@ def test_other_users_get_404(client, alice, bob):
 
 
 def test_share_grants_content_write_but_not_rename(client, alice, bob):
+    alice_me = client.get("/me", headers=alice).json()
     doc = create(client, alice, title="Shared plan")
     share_with_bob(client, doc, bob)
 
     assert client.get(f"/documents/{doc['id']}", headers=bob).status_code == 200
     put = client.put(f"/documents/{doc['id']}/content", json={"content": CONTENT}, headers=bob)
     assert put.status_code == 200
+    assert put.json()["owner"] == alice_me
+    assert put.json()["share_count"] == 1
     assert client.patch(f"/documents/{doc['id']}", json={"title": "Bob edit"}, headers=bob).status_code == 403
     loaded = client.get(f"/documents/{doc['id']}", headers=alice).json()
     assert loaded["content"] == CONTENT
     assert loaded["title"] == "Shared plan"
+    assert loaded["owner"] == alice_me
+    assert loaded["share_count"] == 1
 
     shared = client.get("/documents", headers=bob).json()["shared"]
-    assert {"id": doc["id"], "title": "Shared plan", "updated_at": put.json()["updated_at"]} in shared
+    assert {
+        "id": doc["id"],
+        "title": "Shared plan",
+        "owner": alice_me,
+        "share_count": 1,
+        "updated_at": put.json()["updated_at"],
+    } in shared
     assert doc["id"] not in [item["id"] for item in client.get("/documents", headers=bob).json()["owned"]]
 
 

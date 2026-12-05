@@ -1,4 +1,3 @@
-import re
 from random import choice
 from typing import Annotated
 
@@ -9,29 +8,17 @@ from sqlmodel import select
 
 from app.deps import DbSession, get_current_user
 from app.models import CURSOR_COLORS, User
+from app.schemas import NormalizedEmail, Person, person_for
 from app.security import create_token, hash_password, verify_password
 
 router = APIRouter()
-EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 DUMMY_PASSWORD_HASH = hash_password("dummy password for uniform login verification")
-
-
-def normalize_email(raw: str) -> str:
-    return raw.strip().lower()
+Account = Person
 
 
 class LoginInput(BaseModel):
-    email: str = Field(max_length=254)
+    email: NormalizedEmail
     password: str = Field(min_length=1, max_length=128)
-
-    @field_validator("email", mode="before")
-    @classmethod
-    def validate_email(cls, value: object) -> object:
-        if isinstance(value, str):
-            value = normalize_email(value)
-            if not EMAIL_RE.fullmatch(value) or "\x00" in value:
-                raise ValueError("Enter a valid email address")
-        return value
 
 
 class SignupInput(LoginInput):
@@ -48,24 +35,13 @@ class SignupInput(LoginInput):
         return value
 
 
-class Account(BaseModel):
-    id: int
-    email: str
-    name: str
-    color: str
-
-
 class AuthResponse(BaseModel):
     token: str
     user: Account
 
 
-def account_for(user: User) -> Account:
-    return Account.model_validate(user, from_attributes=True)
-
-
 def auth_response(user: User, request: Request) -> AuthResponse:
-    account = account_for(user)
+    account = person_for(user)
     return AuthResponse(
         token=create_token(account.id, request.app.state.settings.secret_key),
         user=account,
@@ -113,4 +89,4 @@ def login(body: LoginInput, request: Request, session: DbSession) -> AuthRespons
 
 @router.get("/me")
 def me(user: Annotated[User, Depends(get_current_user)]) -> Account:
-    return account_for(user)
+    return person_for(user)
