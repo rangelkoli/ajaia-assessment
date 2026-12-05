@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from sqlmodel import Session
 
 from app.main import create_app
+from conftest import auth
 from app.models import Document, DocumentShare
 
 EMPTY = {"type": "doc", "content": [{"type": "paragraph"}]}
@@ -24,22 +25,6 @@ CONTENT = {
         ]},
     ],
 }
-
-
-def auth(client, email, password):
-    response = client.post("/auth/login", json={"email": email, "password": password})
-    assert response.status_code == 200
-    return {"Authorization": f"Bearer {response.json()['token']}"}
-
-
-@pytest.fixture
-def alice(client, settings):
-    return auth(client, "alice@ajaia.test", settings.demo_password)
-
-
-@pytest.fixture
-def bob(client, settings):
-    return auth(client, "bob@ajaia.test", settings.demo_password)
 
 
 def create(client, headers, **body):

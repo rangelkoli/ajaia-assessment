@@ -2,9 +2,18 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState, type ComponentProps } from "react";
-import { FileText, LogOut, Plus, Search, Users } from "lucide-react";
-import { clearToken, createDocument, listDocuments, type DocumentList, type DocumentSummary } from "@/lib/api";
+import { useEffect, useRef, useState, type ChangeEvent, type ComponentProps } from "react";
+import { FileText, LogOut, Plus, Search, Upload, Users } from "lucide-react";
+import {
+  MAX_IMPORT_BYTES,
+  clearToken,
+  createDocument,
+  importDocument,
+  listDocuments,
+  type Document,
+  type DocumentList,
+  type DocumentSummary,
+} from "@/lib/api";
 import { useMe } from "@/lib/useMe";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -124,8 +133,9 @@ export default function Home() {
 function Documents() {
   const router = useRouter();
   const [state, setState] = useState<ListState>({ kind: "loading" });
-  const [creating, setCreating] = useState(false);
-  const [createError, setCreateError] = useState("");
+  const [pending, setPending] = useState<"create" | "import" | null>(null);
+  const [actionError, setActionError] = useState("");
+  const fileInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     let active = true;
@@ -139,17 +149,28 @@ function Documents() {
     };
   }, []);
 
-  async function create() {
-    setCreating(true);
-    setCreateError("");
+  async function openNew(kind: "create" | "import", action: () => Promise<Document>, fallback: string) {
+    setPending(kind);
+    setActionError("");
     try {
-      const doc = await createDocument();
+      const doc = await action();
       router.push(`/docs/${doc.id}`);
     } catch (error) {
-      setCreateError(errorMessage(error, "Could not create a document."));
+      setActionError(errorMessage(error, fallback));
     } finally {
-      setCreating(false);
+      setPending(null);
     }
+  }
+
+  function pickFile(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    if (file.size > MAX_IMPORT_BYTES) {
+      setActionError("Files must be 2 MB or smaller.");
+      return;
+    }
+    void openNew("import", () => importDocument(file), "Could not import the file.");
   }
 
   return (
@@ -159,14 +180,33 @@ function Documents() {
           <h1 className="text-2xl font-semibold tracking-tight">Documents</h1>
           <p className="text-sm text-muted-foreground">Documents you own and documents shared with you.</p>
         </div>
-        <Button size="lg" onClick={create} disabled={creating}>
-          <Plus />
-          {creating ? "Creating…" : "New document"}
-        </Button>
+        <div className="grid gap-1.5 sm:justify-items-end">
+          <div className="flex gap-2">
+            <input ref={fileInput} type="file" accept=".txt,.md,.docx" hidden onChange={pickFile} />
+            <Button
+              size="lg"
+              variant="outline"
+              onClick={() => fileInput.current?.click()}
+              disabled={pending !== null}
+            >
+              <Upload />
+              {pending === "import" ? "Importing…" : "Import file"}
+            </Button>
+            <Button
+              size="lg"
+              onClick={() => openNew("create", createDocument, "Could not create a document.")}
+              disabled={pending !== null}
+            >
+              <Plus />
+              {pending === "create" ? "Creating…" : "New document"}
+            </Button>
+          </div>
+          <p className="text-xs text-muted-foreground">Import .txt, .md, or .docx files up to 2 MB.</p>
+        </div>
       </div>
-      {createError && (
+      {actionError && (
         <Alert variant="destructive" className="mb-6">
-          <AlertDescription>{createError}</AlertDescription>
+          <AlertDescription>{actionError}</AlertDescription>
         </Alert>
       )}
       {state.kind === "loading" && (

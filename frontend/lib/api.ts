@@ -2,6 +2,7 @@ import type { JSONContent } from "@tiptap/react";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 export const TOKEN_KEY = "ajaia_token";
+export const MAX_IMPORT_BYTES = 2 * 1024 * 1024;
 
 export type Account = {
   id: number;
@@ -166,4 +167,10 @@ export async function renameDocument(id: number, title: string): Promise<Documen
 
 export async function saveContent(id: number, content: JSONContent): Promise<Document> {
   return parseDocument(await api(`/documents/${id}/content`, { method: "PUT", json: { content } }));
+}
+
+export async function importDocument(file: File): Promise<Document> {
+  const body = new FormData();
+  body.append("file", file);
+  return parseDocument(await api("/documents/import", { method: "POST", body }));
 }
