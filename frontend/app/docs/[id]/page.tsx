@@ -24,6 +24,9 @@ type LoadState =
 
 type SavePhase = { kind: "idle" } | { kind: "saving" } | { kind: "error"; message: string };
 
+const AUTOSAVE_DELAY_MS = 800;
+const AUTOSAVE_RETRY_MS = 5000;
+
 const errorMessage = (error: unknown) => (error instanceof Error ? error.message : "Something went wrong.");
 
 export default function DocPage() {
@@ -115,6 +118,7 @@ function DocEditor({ doc, canRename, dirtyRef }: { doc: Document; canRename: boo
   const [saved, setSaved] = useState(doc);
   const [titleDraft, setTitleDraft] = useState<string | null>(null);
   const [bodyDirty, setBodyDirty] = useState(false);
+  const [edits, setEdits] = useState(0);
   const [unreadable, setUnreadable] = useState(false);
   const [phase, setPhase] = useState<SavePhase>({ kind: "idle" });
   const draft = useRef<JSONContent | null>(null);
@@ -142,6 +146,7 @@ function DocEditor({ doc, canRename, dirtyRef }: { doc: Document; canRename: boo
     onUpdate: ({ editor }) => {
       draft.current = editor.getJSON();
       setBodyDirty(JSON.stringify(draft.current) !== acked.current);
+      setEdits((n) => n + 1);
     },
   });
 
@@ -185,13 +190,14 @@ function DocEditor({ doc, canRename, dirtyRef }: { doc: Document; canRename: boo
   });
 
   async function save() {
-    if (!editor || !dirty || unreadable || phase.kind === "saving") return;
+    if (!dirty || unreadable || phase.kind === "saving") return;
     const nextTitle = title.trim();
     if (!nextTitle) {
       setPhase({ kind: "error", message: "Title can't be empty" });
       return;
     }
-    const body = bodyDirty ? editor.getJSON() : null;
+    // The leave flush can run after TipTap has destroyed the editor, so the body comes from the onUpdate draft.
+    const body = bodyDirty ? draft.current : null;
     const renaming = titleDirty;
     setPhase({ kind: "saving" });
     try {
@@ -205,7 +211,7 @@ function DocEditor({ doc, canRename, dirtyRef }: { doc: Document; canRename: boo
         shown.current = stored.updated_at;
         acked.current = JSON.stringify(body);
         setSaved(stored);
-        setBodyDirty(JSON.stringify(editor.getJSON()) !== acked.current);
+        setBodyDirty(JSON.stringify(draft.current) !== acked.current);
       }
       setPhase({ kind: "idle" });
     } catch (err) {
@@ -225,20 +231,40 @@ function DocEditor({ doc, canRename, dirtyRef }: { doc: Document; canRename: boo
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  const autosave = useEffectEvent(() => save());
+
+  useEffect(() => {
+    if (!dirty || unreadable || phase.kind === "saving") return;
+    const timer = setTimeout(autosave, phase.kind === "error" ? AUTOSAVE_RETRY_MS : AUTOSAVE_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [edits, title, dirty, unreadable, phase]);
+
+  const flush = useEffectEvent(() => {
+    if (dirty && phase.kind === "idle") save();
+  });
+
+  // Activity runs effect cleanups when navigation hides this page, so pending edits save on the way out.
+  useEffect(() => () => flush(), []);
+
+  useEffect(() => {
+    // Idle edits flush on leave; only an in-flight save or a failed one can lose them.
+    dirtyRef.current = dirty && phase.kind !== "idle";
+    return () => {
+      dirtyRef.current = false;
+    };
+  }, [dirty, phase, dirtyRef]);
+
   useEffect(() => {
     if (!dirty) return;
-    dirtyRef.current = true;
     const token = getToken();
+    // A reload can't reliably finish a flush, so any unsaved change warns.
     // An account switch in another tab reloads this one; the old account's draft must not block that.
     const warn = (e: BeforeUnloadEvent) => {
       if (getToken() === token) e.preventDefault();
     };
     window.addEventListener("beforeunload", warn);
-    return () => {
-      dirtyRef.current = false;
-      window.removeEventListener("beforeunload", warn);
-    };
-  }, [dirty, dirtyRef]);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
 
   const status =
     phase.kind === "saving"
