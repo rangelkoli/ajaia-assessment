@@ -1,0 +1,33 @@
+[project]
+name = "ajaia-docs-backend"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "argon2-cffi==25.1.0",
+    "fastapi==0.165.2",
+    "mammoth==1.13.0",
+    "markdown==3.11.4",
+    "nh3==0.3.8",
+    "psycopg[binary]==3.3.9",
+    "pycrdt==0.14.13",
+    "pycrdt-websocket==0.16.9",
+    "pyjwt==2.15.1",
+    "python-multipart==0.0.34",
+    "sqlmodel==0.0.50",
+    "uvicorn[standard]==0.55.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[dependency-groups]
+dev = [
+    "httpx2==2.18.0",
+    "pytest==9.2.0",
+    "pytest-timeout==2.4.0",
+    "python-docx==1.2.0",
+]
