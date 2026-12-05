@@ -51,7 +51,7 @@ export function PresenceAvatars({ viewers, editing }: { viewers: Viewer[]; editi
           </span>
         )}
       </div>
-      <span aria-live="polite" className="truncate text-xs text-muted-foreground">
+      <span aria-live="polite" className="sr-only truncate text-xs text-muted-foreground sm:not-sr-only">
         {label}
       </span>
     </div>
