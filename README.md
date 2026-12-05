@@ -1,5 +1,13 @@
 # Ajaia Docs
 
+## Architecture
+
+![Ajaia Docs architecture: the Next.js app talks to FastAPI REST routers over JSON with a JWT, the TipTap + Yjs editor syncs with the in-memory CollabHub over a WebSocket, and both write to SQLite or Postgres](docs/architecture.png)
+
+The Next.js app signs in, lists documents, manages shares, and uploads files through the REST routers, sending a JWT with each request. Opening a document fetches its saved content over REST, and the editor uses it to seed the shared Yjs document when that is still empty. Edits and presence go over a WebSocket to the CollabHub, which keeps one pycrdt room per open document in memory, relays updates to everyone in the room, and saves the Yjs state to the database about every 2 seconds. When the owner unshares or deletes a document, the REST routers tell the hub to close the affected sockets with code 4403 or 4404.
+
+The diagram's source is [`docs/architecture.html`](docs/architecture.html).
+
 ## Run locally
 
 The backend reads its settings from the environment and defaults to a local SQLite database. `SECRET_KEY` is required and must be at least 32 bytes. `backend/.env.example` lists the other variables.
