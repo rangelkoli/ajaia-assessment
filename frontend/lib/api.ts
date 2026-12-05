@@ -49,6 +49,13 @@ export function clearToken(): void {
   window.localStorage.removeItem(TOKEN_KEY);
 }
 
+/** Sends the user to sign in when `token` was rejected, unless another tab already switched accounts. */
+export function expireSession(token: string | null): void {
+  if (getToken() !== token) return;
+  if (token) clearToken();
+  window.location.replace("/login");
+}
+
 function errorMessage(payload: unknown): string | undefined {
   if (!payload || typeof payload !== "object" || !("detail" in payload)) return;
   if (typeof payload.detail === "string") return payload.detail;
@@ -85,10 +92,7 @@ export async function api(
     throw new Error("Could not connect to Ajaia Docs. Try again.");
   }
 
-  if (response.status === 401 && !isAuthRequest && getToken() === token && !init.signal?.aborted) {
-    if (token) clearToken();
-    window.location.replace("/login");
-  }
+  if (response.status === 401 && !isAuthRequest && !init.signal?.aborted) expireSession(token);
 
   if (response.status === 204) return;
   const payload: unknown = await response.json().catch(() => null);
@@ -202,10 +206,6 @@ export async function getDocument(id: string): Promise<Document> {
 
 export async function renameDocument(id: number, title: string): Promise<Document> {
   return parseDocument(await api(`/documents/${id}`, { method: "PATCH", json: { title } }));
-}
-
-export async function saveContent(id: number, content: JSONContent): Promise<Document> {
-  return parseDocument(await api(`/documents/${id}/content`, { method: "PUT", json: { content } }));
 }
 
 export async function importDocument(file: File): Promise<Document> {

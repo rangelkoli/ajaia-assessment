@@ -1,18 +1,16 @@
 "use client";
 
-import {
-  EditorContent,
-  useEditor,
-  useEditorState,
-  type ChainedCommands,
-  type JSONContent,
-} from "@tiptap/react";
+import { EditorContent, getSchema, useEditor, useEditorState, type ChainedCommands } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
+import Collaboration from "@tiptap/extension-collaboration";
+import CollaborationCaret from "@tiptap/extension-collaboration-caret";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useEffectEvent, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { Users } from "lucide-react";
-import { ApiError, getDocument, getToken, renameDocument, saveContent, type Document } from "@/lib/api";
+import * as Y from "yjs";
+import { ApiError, expireSession, getDocument, getToken, renameDocument, type Account, type Document } from "@/lib/api";
+import { openCollab, seed, type Collab } from "@/lib/collab";
 import { initials, shareCountLabel } from "@/lib/format";
 import { Pagination, pageCount } from "@/lib/pagination";
 import { useMe } from "@/lib/useMe";
@@ -32,8 +30,23 @@ type SavePhase =
   | { kind: "saving" }
   | { kind: "error"; message: string; retryable: boolean };
 
+type Connection = "connecting" | "live" | "offline" | "revoked" | "unauthorized";
+
+// `atRisk`: local edits may not have reached the server yet.
+const CONNECTION: Record<Connection, { label: string; canEdit: boolean; atRisk: boolean }> = {
+  connecting: { label: "Connecting…", canEdit: false, atRisk: false },
+  live: { label: "Live", canEdit: true, atRisk: false },
+  offline: { label: "Offline, reconnecting…", canEdit: true, atRisk: true },
+  revoked: { label: "Access removed", canEdit: false, atRisk: false },
+  unauthorized: { label: "Signed out", canEdit: false, atRisk: false },
+};
+
+const AUTH_EXPIRED = 4401;
 const AUTOSAVE_DELAY_MS = 800;
 const AUTOSAVE_RETRY_MS = 5000;
+
+const extensions = [StarterKit.configure({ link: false, undoRedo: false }), Pagination];
+const schema = getSchema(extensions);
 
 const errorMessage = (error: unknown) => (error instanceof Error ? error.message : "Something went wrong.");
 
@@ -58,17 +71,17 @@ export default function DocPage() {
           <AlertDescription>{me.message}</AlertDescription>
         </Alert>
       )}
-      {me.kind === "ready" && <DocLoader accountId={me.account.id} dirtyRef={dirtyRef} />}
+      {me.kind === "ready" && <DocLoader account={me.account} dirtyRef={dirtyRef} />}
     </main>
   );
 }
 
-function DocLoader({ accountId, dirtyRef }: { accountId: number; dirtyRef: RefObject<boolean> }) {
+function DocLoader({ account, dirtyRef }: { account: Account; dirtyRef: RefObject<boolean> }) {
   const { id } = useParams<{ id: string }>();
   const [load, setLoad] = useState<LoadState>({ kind: "loading" });
   const [attempt, setAttempt] = useState(0);
 
-  // Activity can restore a stale copy of this page; the refetch on show lets a clean editor pick up newer content.
+  // Activity can restore a stale copy of this page; the refetch on show picks up a rename or share made elsewhere.
   useEffect(() => {
     let active = true;
     getDocument(id).then(
@@ -119,7 +132,7 @@ function DocLoader({ accountId, dirtyRef }: { accountId: number; dirtyRef: RefOb
         <DocEditor
           key={load.doc.id}
           doc={load.doc}
-          isOwner={load.doc.owner.id === accountId}
+          account={account}
           dirtyRef={dirtyRef}
           onShareCountChange={(count) =>
             setLoad((current) =>
@@ -136,123 +149,85 @@ function DocLoader({ accountId, dirtyRef }: { accountId: number; dirtyRef: RefOb
 
 function DocEditor({
   doc,
-  isOwner,
+  account,
   dirtyRef,
   onShareCountChange,
 }: {
   doc: Document;
-  isOwner: boolean;
+  account: Account;
   dirtyRef: RefObject<boolean>;
   onShareCountChange: (count: number) => void;
 }) {
   const [saved, setSaved] = useState(doc);
   const [titleDraft, setTitleDraft] = useState<string | null>(null);
-  const [bodyDirty, setBodyDirty] = useState(false);
-  const [edits, setEdits] = useState(0);
-  const [unreadable, setUnreadable] = useState(false);
   const [phase, setPhase] = useState<SavePhase>({ kind: "idle" });
+  const [collab, setCollab] = useState<Collab | null>(null);
+  const [connection, setConnection] = useState<Connection>("connecting");
+  const [unreadable, setUnreadable] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
-  const draft = useRef<JSONContent | null>(null);
-  const acked = useRef<string | null>(null);
-  const shown = useRef(doc.updated_at);
-  // A refetch on Activity show can be newer than our last save (another tab) or older (fetched before it).
+  const ydocRef = useRef<Y.Doc | null>(null);
+  // A refetch on Activity show can be newer than our last rename (another tab) or older (fetched before it).
   const server = Date.parse(doc.updated_at) > Date.parse(saved.updated_at) ? doc : saved;
   const title = titleDraft ?? server.title;
   const titleDirty = title.trim() !== server.title;
-  const dirty = bodyDirty || titleDirty;
+  const isOwner = doc.owner.id === account.id;
   const shareCount = doc.share_count;
+  const { label, canEdit, atRisk } = CONNECTION[connection];
+  const unsynced = collab !== null && atRisk;
 
-  const editor = useEditor({
-    extensions: [StarterKit.configure({ link: false }), Pagination],
-    // Server-converted HTML is seeded here because only the client has the editor schema.
-    content: doc.seed_html ?? doc.content,
-    immediatelyRender: false,
-    enableContentCheck: true,
-    onContentError: () => setUnreadable(true),
-    editorProps: {
-      attributes: { "aria-label": "Document body" },
-      // Keeps the caret clear of the sticky toolbar.
-      scrollMargin: { top: 80, bottom: 16, left: 0, right: 0 },
-      scrollThreshold: { top: 80, bottom: 16, left: 0, right: 0 },
-    },
-    // Next's Activity hides this page on navigation; TipTap then destroys and recreates the editor from `content`.
-    onCreate: ({ editor }) => {
-      acked.current ??= JSON.stringify(editor.getJSON());
-      if (draft.current) editor.commands.setContent(draft.current, { emitUpdate: false });
-    },
-    onUpdate: ({ editor }) => {
-      draft.current = editor.getJSON();
-      setBodyDirty(JSON.stringify(draft.current) !== acked.current);
-      setEdits((n) => n + 1);
-    },
-  });
-
-  useEffect(() => {
-    if (!editor || bodyDirty || server.updated_at === shown.current) return;
-    shown.current = server.updated_at;
-    const incoming = server.seed_html ?? server.content;
-    // A rename bumps updated_at without touching the body; reapplying it would reset the cursor and undo history.
-    if (typeof incoming !== "string" && JSON.stringify(incoming) === acked.current) return;
+  const onSynced = useEffectEvent((next: Collab) => {
     try {
-      editor
-        .chain()
-        .setMeta("addToHistory", false)
-        .setContent(incoming, { emitUpdate: false })
-        .run();
-      draft.current = editor.getJSON();
-      acked.current = JSON.stringify(draft.current);
-      // Validity is only known after the editor accepts the content.
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setUnreadable(false);
-    } catch (error) {
-      // setContent throws on invalid content where initial content emits; report both the same way.
-      editor.emit("contentError", { editor, error: error as Error, disableCollaboration: () => {} });
+      seed(next.ydoc, schema, doc.seed_html ?? doc.content);
+    } catch {
+      setUnreadable(true);
     }
-  }, [editor, bodyDirty, server]);
-
-  const state = useEditorState({
-    editor,
-    selector: ({ editor }) =>
-      editor && {
-        bold: editor.isActive("bold"),
-        italic: editor.isActive("italic"),
-        underline: editor.isActive("underline"),
-        h1: editor.isActive("heading", { level: 1 }),
-        h2: editor.isActive("heading", { level: 2 }),
-        bulletList: editor.isActive("bulletList"),
-        orderedList: editor.isActive("orderedList"),
-        canUndo: editor.can().undo(),
-        canRedo: editor.can().redo(),
-        pages: pageCount(editor),
-      },
+    setCollab(next);
+    setConnection("live");
   });
 
-  const pages = state?.pages ?? 1;
+  // Activity runs this cleanup when navigation hides the page. The doc outlives it so edits made offline
+  // reach the server through the next connection; the provider and editor are rebuilt on show.
+  useEffect(() => {
+    const token = getToken();
+    if (!token) {
+      expireSession(token);
+      return;
+    }
+    const next = openCollab(doc.id, token, (ydocRef.current ??= new Y.Doc()));
+    next.provider.on("sync", (synced) => {
+      if (synced) onSynced(next);
+    });
+    next.provider.on("status", ({ status }) => {
+      if (status === "disconnected") setConnection("offline");
+    });
+    next.provider.on("closed", ({ code }) => {
+      if (code === AUTH_EXPIRED) {
+        setConnection("unauthorized");
+        expireSession(token);
+      } else {
+        setConnection("revoked");
+      }
+    });
+    return () => {
+      next.provider.destroy();
+      next.provider.awareness.destroy();
+      setCollab(null);
+      setConnection("connecting");
+    };
+  }, [doc.id]);
 
   async function save() {
-    if (!dirty || unreadable || phase.kind === "saving") return;
+    if (!titleDirty || phase.kind === "saving") return;
     const nextTitle = title.trim();
     if (!nextTitle) {
       setPhase({ kind: "error", message: "Title can't be empty", retryable: true });
       return;
     }
-    // The leave flush can run after TipTap has destroyed the editor, so the body comes from the onUpdate draft.
-    const body = bodyDirty ? draft.current : null;
-    const renaming = titleDirty;
     setPhase({ kind: "saving" });
     try {
-      if (renaming) {
-        const renamed = await renameDocument(doc.id, nextTitle);
-        setSaved(renamed);
-        setTitleDraft((current) => (current?.trim() === renamed.title ? null : current));
-      }
-      if (body) {
-        const stored = await saveContent(doc.id, body);
-        shown.current = stored.updated_at;
-        acked.current = JSON.stringify(body);
-        setSaved(stored);
-        setBodyDirty(JSON.stringify(draft.current) !== acked.current);
-      }
+      const renamed = await renameDocument(doc.id, nextTitle);
+      setSaved(renamed);
+      setTitleDraft((current) => (current?.trim() === renamed.title ? null : current));
       setPhase({ kind: "idle" });
     } catch (err) {
       const revoked = err instanceof ApiError && (err.status === 403 || err.status === 404);
@@ -260,8 +235,8 @@ function DocEditor({
         kind: "error",
         message:
           err instanceof ApiError && err.status === 404
-            ? "Save failed. You no longer have access to this document."
-            : `Save failed. ${errorMessage(err)}`,
+            ? "Rename failed. You no longer have access to this document."
+            : `Rename failed. ${errorMessage(err)}`,
         retryable: !revoked,
       });
     }
@@ -282,65 +257,38 @@ function DocEditor({
   const autosave = useEffectEvent(() => save());
 
   useEffect(() => {
-    if (!dirty || !title.trim() || unreadable || phase.kind === "saving" || (phase.kind === "error" && !phase.retryable)) {
+    if (!titleDirty || !title.trim() || phase.kind === "saving" || (phase.kind === "error" && !phase.retryable)) {
       return;
     }
     const timer = setTimeout(autosave, phase.kind === "error" ? AUTOSAVE_RETRY_MS : AUTOSAVE_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [edits, title, dirty, unreadable, phase]);
+  }, [title, titleDirty, phase]);
 
   const flush = useEffectEvent(() => {
-    if (dirty && phase.kind === "idle") save();
+    if (titleDirty && phase.kind === "idle") save();
   });
 
-  // Activity runs effect cleanups when navigation hides this page, so pending edits save on the way out.
+  // Activity runs effect cleanups when navigation hides this page, so a pending rename saves on the way out.
   useEffect(() => () => flush(), []);
 
   useEffect(() => {
-    // Idle edits flush on leave; only an in-flight save or a failed one can lose them.
-    dirtyRef.current = dirty && phase.kind !== "idle";
+    // An idle rename flushes on leave; only an in-flight or failed one can be lost.
+    dirtyRef.current = unsynced || (titleDirty && phase.kind !== "idle");
     return () => {
       dirtyRef.current = false;
     };
-  }, [dirty, phase, dirtyRef]);
+  }, [unsynced, titleDirty, phase, dirtyRef]);
 
   useEffect(() => {
-    if (!dirty) return;
+    if (!unsynced && !titleDirty) return;
     const token = getToken();
-    // A reload can't reliably finish a flush, so any unsaved change warns.
-    // An account switch in another tab reloads this one; the old account's draft must not block that.
+    // An account switch in another tab reloads this one; the old account's edits must not block that.
     const warn = (e: BeforeUnloadEvent) => {
       if (getToken() === token) e.preventDefault();
     };
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
-  }, [dirty]);
-
-  const status =
-    phase.kind === "saving"
-      ? "Saving…"
-      : phase.kind === "error"
-        ? phase.message
-        : dirty
-          ? "Unsaved changes"
-          : "Saved";
-
-  const run = (command: (chain: ChainedCommands) => ChainedCommands) => () => {
-    if (editor) command(editor.chain().focus()).run();
-  };
-
-  const toggles = [
-    { label: "Bold", text: "B", className: "font-bold", active: state?.bold, onClick: run((c) => c.toggleBold()) },
-    { label: "Italic", text: "I", className: "italic", active: state?.italic, onClick: run((c) => c.toggleItalic()) },
-    { label: "Underline", text: "U", className: "underline", active: state?.underline, onClick: run((c) => c.toggleUnderline()) },
-    { label: "Heading 1", text: "H1", active: state?.h1, onClick: run((c) => c.toggleHeading({ level: 1 })) },
-    { label: "Heading 2", text: "H2", active: state?.h2, onClick: run((c) => c.toggleHeading({ level: 2 })) },
-    { label: "Bullet list", text: "List", active: state?.bulletList, onClick: run((c) => c.toggleBulletList()) },
-    { label: "Numbered list", text: "1. List", active: state?.orderedList, onClick: run((c) => c.toggleOrderedList()) },
-  ];
-
-  const buttonClass =
-    "rounded px-2.5 py-1 text-sm text-foreground/80 hover:bg-muted disabled:opacity-40 disabled:hover:bg-transparent aria-pressed:bg-primary aria-pressed:text-primary-foreground";
+  }, [unsynced, titleDirty]);
 
   return (
     <div className="mt-6">
@@ -376,12 +324,14 @@ function DocEditor({
                 Owned by {server.owner.name}
               </span>
             </div>
-            <span
-              className="text-xs text-muted-foreground"
-              title="Only the owner can rename or share this document"
-            >
-              Can edit
-            </span>
+            {connection !== "revoked" && (
+              <span
+                className="text-xs text-muted-foreground"
+                title="Only the owner can rename or share this document"
+              >
+                Can edit
+              </span>
+            )}
           </>
         )}
       </div>
@@ -398,13 +348,119 @@ function DocEditor({
           }`}
         />
         <span role="status" className={`shrink-0 text-sm ${phase.kind === "error" ? "text-destructive" : "text-muted-foreground"}`}>
-          {status}
+          {phase.kind === "error" ? phase.message : label}
         </span>
-        <Button size="lg" className="px-4" onClick={save} disabled={!editor || !dirty || unreadable || phase.kind === "saving"}>
-          Save
-        </Button>
       </div>
 
+      {connection === "revoked" && (
+        <Alert variant="destructive" className="mt-4">
+          <AlertDescription className="flex items-center justify-between gap-4">
+            The owner removed your access to this document.
+            <Link href="/" className="shrink-0 font-medium underline underline-offset-4">
+              Back to all documents
+            </Link>
+          </AlertDescription>
+        </Alert>
+      )}
+      {unreadable && (
+        <Alert variant="destructive" className="mt-4">
+          <AlertDescription>This document&apos;s content can&apos;t be displayed.</AlertDescription>
+        </Alert>
+      )}
+      {collab ? (
+        <DocBody
+          collab={collab}
+          user={{ name: account.name, color: account.color }}
+          editable={canEdit && !unreadable}
+          onContentError={() => setUnreadable(true)}
+        />
+      ) : (
+        connection !== "revoked" && <p className="mt-8 text-sm text-muted-foreground">Loading document…</p>
+      )}
+      <ShareDialog
+        doc={isOwner && shareOpen ? { id: doc.id, title: server.title, owner: server.owner } : null}
+        onOpenChange={setShareOpen}
+        onShareCountChange={(_id, count) => onShareCountChange(count)}
+      />
+    </div>
+  );
+}
+
+function DocBody({
+  collab,
+  user,
+  editable,
+  onContentError,
+}: {
+  collab: Collab;
+  user: { name: string; color: string };
+  editable: boolean;
+  onContentError: () => void;
+}) {
+  const editor = useEditor(
+    {
+      extensions: [
+        ...extensions,
+        Collaboration.configure({ document: collab.ydoc }),
+        CollaborationCaret.configure({ provider: collab.provider, user }),
+      ],
+      immediatelyRender: false,
+      enableContentCheck: true,
+      onContentError,
+      editable,
+      editorProps: {
+        attributes: { "aria-label": "Document body" },
+        // Keeps the caret clear of the sticky toolbar.
+        scrollMargin: { top: 80, bottom: 16, left: 0, right: 0 },
+        scrollThreshold: { top: 80, bottom: 16, left: 0, right: 0 },
+      },
+    },
+    [collab],
+  );
+
+  useEffect(() => {
+    editor?.setEditable(editable);
+  }, [editor, editable]);
+
+  const state = useEditorState({
+    editor,
+    selector: ({ editor }) =>
+      editor && {
+        bold: editor.isActive("bold"),
+        italic: editor.isActive("italic"),
+        underline: editor.isActive("underline"),
+        h1: editor.isActive("heading", { level: 1 }),
+        h2: editor.isActive("heading", { level: 2 }),
+        bulletList: editor.isActive("bulletList"),
+        orderedList: editor.isActive("orderedList"),
+        canUndo: editor.can().undo(),
+        canRedo: editor.can().redo(),
+        pages: pageCount(editor),
+      },
+  });
+
+  const pages = state?.pages ?? 1;
+  const disabled = !editor || !editable;
+
+  const run = (command: (chain: ChainedCommands) => ChainedCommands) => () => {
+    if (editor) command(editor.chain().focus()).run();
+  };
+
+  const toggles = [
+    { label: "Bold", text: "B", className: "font-bold", active: state?.bold, onClick: run((c) => c.toggleBold()) },
+    { label: "Italic", text: "I", className: "italic", active: state?.italic, onClick: run((c) => c.toggleItalic()) },
+    { label: "Underline", text: "U", className: "underline", active: state?.underline, onClick: run((c) => c.toggleUnderline()) },
+    { label: "Heading 1", text: "H1", active: state?.h1, onClick: run((c) => c.toggleHeading({ level: 1 })) },
+    { label: "Heading 2", text: "H2", active: state?.h2, onClick: run((c) => c.toggleHeading({ level: 2 })) },
+    { label: "Bullet list", text: "List", active: state?.bulletList, onClick: run((c) => c.toggleBulletList()) },
+    { label: "Numbered list", text: "1. List", active: state?.orderedList, onClick: run((c) => c.toggleOrderedList()) },
+  ];
+
+  const buttonClass =
+    "rounded px-2.5 py-1 text-sm text-foreground/80 hover:bg-muted disabled:opacity-40 disabled:hover:bg-transparent aria-pressed:bg-primary aria-pressed:text-primary-foreground";
+
+  return (
+    <>
       <div
         role="toolbar"
         aria-label="Formatting"
@@ -416,7 +472,7 @@ function DocEditor({
             type="button"
             aria-label={t.label}
             aria-pressed={!!t.active}
-            disabled={!editor}
+            disabled={disabled}
             onClick={t.onClick}
             className={`${buttonClass} ${t.className ?? ""}`}
           >
@@ -424,19 +480,14 @@ function DocEditor({
           </button>
         ))}
         <span aria-hidden className="mx-1 w-px self-stretch bg-border" />
-        <button type="button" aria-label="Undo" disabled={!state?.canUndo} onClick={run((c) => c.undo())} className={buttonClass}>
+        <button type="button" aria-label="Undo" disabled={disabled || !state?.canUndo} onClick={run((c) => c.undo())} className={buttonClass}>
           Undo
         </button>
-        <button type="button" aria-label="Redo" disabled={!state?.canRedo} onClick={run((c) => c.redo())} className={buttonClass}>
+        <button type="button" aria-label="Redo" disabled={disabled || !state?.canRedo} onClick={run((c) => c.redo())} className={buttonClass}>
           Redo
         </button>
       </div>
 
-      {unreadable && (
-        <Alert variant="destructive" className="mt-4">
-          <AlertDescription>This document&apos;s content can&apos;t be displayed.</AlertDescription>
-        </Alert>
-      )}
       <div className="mt-4 rounded-lg bg-muted p-2 sm:p-6">
         <div
           className="doc-pages relative mx-auto w-[min(816px,100%)] [container-type:inline-size]"
@@ -453,11 +504,6 @@ function DocEditor({
           <EditorContent editor={editor} className="relative" />
         </div>
       </div>
-      <ShareDialog
-        doc={isOwner && shareOpen ? { id: doc.id, title: server.title, owner: server.owner } : null}
-        onOpenChange={setShareOpen}
-        onShareCountChange={(_id, count) => onShareCountChange(count)}
-      />
-    </div>
+    </>
   );
 }
