@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from sqlmodel import Session
 
 from app.main import create_app
-from app.models import DocumentShare
+from app.models import Document, DocumentShare
 
 EMPTY = {"type": "doc", "content": [{"type": "paragraph"}]}
 CONTENT = {
@@ -115,6 +115,20 @@ def test_seeded_document_returns_seed_html_until_content_saved(client, alice):
     assert client.get(f"/documents/{doc['id']}", headers=alice).json()["seed_html"] is None
 
 
+def test_saved_content_wins_over_legacy_seed_html(client, alice):
+    doc = create(client, alice)
+    with Session(client.app.state.engine) as session:
+        row = session.get(Document, doc["id"])
+        row.content = CONTENT
+        row.seed_html = "<p>legacy</p>"
+        session.add(row)
+        session.commit()
+
+    loaded = client.get(f"/documents/{doc['id']}", headers=alice).json()
+    assert loaded["content"] == CONTENT
+    assert loaded["seed_html"] is None
+
+
 def test_other_users_get_404(client, alice, bob):
     doc = create(client, alice)
     assert client.get(f"/documents/{doc['id']}", headers=bob).status_code == 404
@@ -165,12 +179,16 @@ def test_documents_persist_across_restarts(tmp_path, settings):
     with TestClient(create_app(file_settings)) as first:
         headers = auth(first, "alice@ajaia.test", settings.demo_password)
         doc = create(first, headers)
-        first.patch(f"/documents/{doc['id']}", json={"title": "Kept"}, headers=headers)
+        assert first.patch(f"/documents/{doc['id']}", json={"title": "Kept"}, headers=headers).status_code == 200
         saved = first.put(f"/documents/{doc['id']}/content", json={"content": CONTENT}, headers=headers)
+        assert saved.status_code == 200
 
     with TestClient(create_app(file_settings)) as second:
         headers = auth(second, "alice@ajaia.test", settings.demo_password)
-        assert second.get(f"/documents/{doc['id']}", headers=headers).json() == saved.json()
+        loaded = second.get(f"/documents/{doc['id']}", headers=headers).json()
+        assert loaded["title"] == "Kept"
+        assert loaded["content"] == CONTENT
+        assert loaded == saved.json()
 
 
 def test_startup_adds_content_column_to_existing_database(tmp_path, settings):

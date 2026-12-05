@@ -17,6 +17,10 @@ def make_engine(url: str) -> Engine:
 
 
 def add_document_content_column(engine: Engine) -> None:
+    if engine.dialect.name == "postgresql":
+        with engine.begin() as connection:
+            connection.execute(text("ALTER TABLE document ADD COLUMN IF NOT EXISTS content JSON"))
+        return
     if "content" not in {column["name"] for column in inspect(engine).get_columns("document")}:
         with engine.begin() as connection:
             connection.execute(text("ALTER TABLE document ADD COLUMN content JSON"))

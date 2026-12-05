@@ -64,7 +64,9 @@ class DocumentList(BaseModel):
 def document_out(document: Document) -> DocumentOut:
     return DocumentOut(
         id=document.id, title=document.title, owner_id=document.owner_id,
-        content=document.content or empty_doc(), seed_html=document.seed_html, updated_at=document.updated_at,
+        content=document.content or empty_doc(),
+        seed_html=document.seed_html if document.content is None else None,
+        updated_at=document.updated_at,
     )
 
 

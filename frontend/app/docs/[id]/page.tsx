@@ -11,14 +11,14 @@ import StarterKit from "@tiptap/starter-kit";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useEffectEvent, useRef, useState, type RefObject } from "react";
-import { ApiError, getDocument, renameDocument, saveContent, type Document } from "@/lib/api";
+import { ApiError, getDocument, getToken, renameDocument, saveContent, type Document } from "@/lib/api";
 import { useMe } from "@/lib/useMe";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 
 type LoadState =
   | { kind: "loading" }
-  | { kind: "ready"; doc: Document }
+  | { kind: "ready"; doc: Document; refreshFailed?: boolean }
   | { kind: "not-found" }
   | { kind: "error"; message: string };
 
@@ -55,6 +55,7 @@ export default function DocPage() {
 function DocLoader({ accountId, dirtyRef }: { accountId: number; dirtyRef: RefObject<boolean> }) {
   const { id } = useParams<{ id: string }>();
   const [load, setLoad] = useState<LoadState>({ kind: "loading" });
+  const [attempt, setAttempt] = useState(0);
 
   // Activity can restore a stale copy of this page; the refetch on show lets a clean editor pick up newer content.
   useEffect(() => {
@@ -63,17 +64,19 @@ function DocLoader({ accountId, dirtyRef }: { accountId: number; dirtyRef: RefOb
       (doc) => active && setLoad({ kind: "ready", doc }),
       (err: unknown) =>
         active &&
-        setLoad(
+        setLoad((current) =>
           // A non-numeric id fails path validation with 422; to the reader it is just a missing doc.
           err instanceof ApiError && (err.status === 404 || err.status === 422)
             ? { kind: "not-found" }
-            : { kind: "error", message: errorMessage(err) },
+            : current.kind === "ready"
+              ? { ...current, refreshFailed: true }
+              : { kind: "error", message: errorMessage(err) },
         ),
     );
     return () => {
       active = false;
     };
-  }, [id]);
+  }, [id, attempt]);
 
   return (
     <>
@@ -91,6 +94,16 @@ function DocLoader({ accountId, dirtyRef }: { accountId: number; dirtyRef: RefOb
           <AlertDescription>Could not load document. {load.message}</AlertDescription>
         </Alert>
       )}
+      {load.kind === "ready" && load.refreshFailed && (
+        <Alert variant="destructive" className="mt-6">
+          <AlertDescription className="flex items-center justify-between gap-4">
+            Couldn&apos;t refresh this document.
+            <Button size="sm" variant="outline" onClick={() => setAttempt((n) => n + 1)}>
+              Retry
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
       {load.kind === "ready" && (
         <DocEditor key={load.doc.id} doc={load.doc} canRename={load.doc.owner_id === accountId} dirtyRef={dirtyRef} />
       )}
@@ -104,8 +117,8 @@ function DocEditor({ doc, canRename, dirtyRef }: { doc: Document; canRename: boo
   const [bodyDirty, setBodyDirty] = useState(false);
   const [unreadable, setUnreadable] = useState(false);
   const [phase, setPhase] = useState<SavePhase>({ kind: "idle" });
-  const bodyEdits = useRef(0);
   const draft = useRef<JSONContent | null>(null);
+  const acked = useRef<string | null>(null);
   const shown = useRef(doc.updated_at);
   // A refetch on Activity show can be newer than our last save (another tab) or older (fetched before it).
   const server = Date.parse(doc.updated_at) > Date.parse(saved.updated_at) ? doc : saved;
@@ -123,21 +136,32 @@ function DocEditor({ doc, canRename, dirtyRef }: { doc: Document; canRename: boo
     editorProps: { attributes: { "aria-label": "Document body" } },
     // Next's Activity hides this page on navigation; TipTap then destroys and recreates the editor from `content`.
     onCreate: ({ editor }) => {
+      acked.current ??= JSON.stringify(editor.getJSON());
       if (draft.current) editor.commands.setContent(draft.current, { emitUpdate: false });
     },
     onUpdate: ({ editor }) => {
       draft.current = editor.getJSON();
-      bodyEdits.current += 1;
-      setBodyDirty(true);
+      setBodyDirty(JSON.stringify(draft.current) !== acked.current);
     },
   });
 
   useEffect(() => {
     if (!editor || bodyDirty || server.updated_at === shown.current) return;
     shown.current = server.updated_at;
+    const incoming = server.seed_html ?? server.content;
+    // A rename bumps updated_at without touching the body; reapplying it would reset the cursor and undo history.
+    if (typeof incoming !== "string" && JSON.stringify(incoming) === acked.current) return;
     try {
-      editor.commands.setContent(server.seed_html ?? server.content, { emitUpdate: false });
+      editor
+        .chain()
+        .setMeta("addToHistory", false)
+        .setContent(incoming, { emitUpdate: false })
+        .run();
       draft.current = editor.getJSON();
+      acked.current = JSON.stringify(draft.current);
+      // Validity is only known after the editor accepts the content.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setUnreadable(false);
     } catch (error) {
       // setContent throws on invalid content where initial content emits; report both the same way.
       editor.emit("contentError", { editor, error: error as Error, disableCollaboration: () => {} });
@@ -167,20 +191,21 @@ function DocEditor({ doc, canRename, dirtyRef }: { doc: Document; canRename: boo
       setPhase({ kind: "error", message: "Title can't be empty" });
       return;
     }
-    const editsAtSave = bodyEdits.current;
+    const body = bodyDirty ? editor.getJSON() : null;
+    const renaming = titleDirty;
     setPhase({ kind: "saving" });
     try {
-      if (titleDirty) {
+      if (renaming) {
         const renamed = await renameDocument(doc.id, nextTitle);
-        shown.current = renamed.updated_at;
         setSaved(renamed);
         setTitleDraft((current) => (current?.trim() === renamed.title ? null : current));
       }
-      if (bodyDirty) {
-        const stored = await saveContent(doc.id, editor.getJSON());
+      if (body) {
+        const stored = await saveContent(doc.id, body);
         shown.current = stored.updated_at;
+        acked.current = JSON.stringify(body);
         setSaved(stored);
-        if (bodyEdits.current === editsAtSave) setBodyDirty(false);
+        setBodyDirty(JSON.stringify(editor.getJSON()) !== acked.current);
       }
       setPhase({ kind: "idle" });
     } catch (err) {
@@ -203,7 +228,11 @@ function DocEditor({ doc, canRename, dirtyRef }: { doc: Document; canRename: boo
   useEffect(() => {
     if (!dirty) return;
     dirtyRef.current = true;
-    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    const token = getToken();
+    // An account switch in another tab reloads this one; the old account's draft must not block that.
+    const warn = (e: BeforeUnloadEvent) => {
+      if (getToken() === token) e.preventDefault();
+    };
     window.addEventListener("beforeunload", warn);
     return () => {
       dirtyRef.current = false;
