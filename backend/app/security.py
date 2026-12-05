@@ -1,23 +1,26 @@
 import time
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
-from threading import Lock
+from threading import BoundedSemaphore, Lock
 
 import jwt
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
 
 _hasher = PasswordHasher()
+_argon2_slots = BoundedSemaphore(2)
 SESSION_DURATION = timedelta(days=7)
 
 
 def hash_password(password: str) -> str:
-    return _hasher.hash(password)
+    with _argon2_slots:
+        return _hasher.hash(password)
 
 
 def verify_password(password_hash: str, password: str) -> bool:
     try:
-        return _hasher.verify(password_hash, password)
+        with _argon2_slots:
+            return _hasher.verify(password_hash, password)
     except (InvalidHashError, VerificationError):
         return False
 

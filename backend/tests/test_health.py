@@ -19,8 +19,14 @@ def test_missing_secret_key_fails(monkeypatch):
         load_settings()
 
 
+def test_short_secret_key_fails(monkeypatch):
+    monkeypatch.setenv("SECRET_KEY", "change-me")
+    with pytest.raises(RuntimeError, match="SECRET_KEY must be at least 32 bytes"):
+        load_settings()
+
+
 @pytest.mark.parametrize("raw", ["postgresql://u:p@h/db", "postgres://u:p@h/db"])
 def test_postgres_url_normalized(monkeypatch, raw):
-    monkeypatch.setenv("SECRET_KEY", "x")
+    monkeypatch.setenv("SECRET_KEY", "test-signing-key-at-least-32-bytes")
     monkeypatch.setenv("DATABASE_URL", raw)
     assert load_settings().database_url == "postgresql+psycopg://u:p@h/db"
