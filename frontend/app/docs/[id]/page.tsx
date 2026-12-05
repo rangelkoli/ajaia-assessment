@@ -6,7 +6,16 @@ import Collaboration, { isChangeOrigin } from "@tiptap/extension-collaboration";
 import CollaborationCaret from "@tiptap/extension-collaboration-caret";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { Fragment, useEffect, useEffectEvent, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import {
+  Fragment,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import {
   Bold,
   CloudAlert,
@@ -14,6 +23,7 @@ import {
   CloudOff,
   Code,
   FileText,
+  FileUp,
   Italic,
   List,
   ListOrdered,
@@ -28,17 +38,28 @@ import {
   Underline,
   Undo2,
   Users,
+  X,
   type LucideIcon,
 } from "lucide-react";
 import * as Y from "yjs";
-import { ApiError, expireSession, getDocument, getToken, renameDocument, type Account, type Document } from "@/lib/api";
+import {
+  ApiError,
+  MAX_IMPORT_BYTES,
+  convertFile,
+  expireSession,
+  getDocument,
+  getToken,
+  renameDocument,
+  type Account,
+  type Document,
+} from "@/lib/api";
 import { openCollab, seed, type Collab } from "@/lib/collab";
 import { initials, shareCountLabel } from "@/lib/format";
 import { Pagination, pageCount } from "@/lib/pagination";
 import { usePresence, type Viewer } from "@/lib/presence";
 import { useMe } from "@/lib/useMe";
 import { cn } from "@/lib/utils";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { PresenceAvatars } from "@/components/presence-avatars";
 import { ShareDialog } from "@/components/share-dialog";
@@ -500,6 +521,9 @@ function DocBody({
   onLocalEdit: () => void;
 }) {
   const [zoom, setZoom] = useState<Zoom>("fit");
+  const [inserting, setInserting] = useState(false);
+  const [insertError, setInsertError] = useState("");
+  const fileInput = useRef<HTMLInputElement>(null);
   const editor = useEditor(
     {
       extensions: [
@@ -578,6 +602,30 @@ function DocBody({
     { label: "Divider", icon: Minus, onClick: run((c) => c.setHorizontalRule()) },
   ];
 
+  async function insertFile(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    setInsertError("");
+    if (!file || !editor) return;
+    if (file.size > MAX_IMPORT_BYTES) {
+      setInsertError("Files must be 2 MB or smaller.");
+      return;
+    }
+    setInserting(true);
+    try {
+      const html = await convertFile(file);
+      if (editor.isEditable) editor.chain().focus().insertContent(html).run();
+    } catch (err) {
+      setInsertError(errorMessage(err));
+    } finally {
+      setInserting(false);
+    }
+  }
+
+  const toolClass =
+    "grid size-8 place-items-center rounded-md text-foreground/80 outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-40 disabled:hover:bg-transparent aria-pressed:bg-primary/10 aria-pressed:text-primary";
+  const InsertIcon = inserting ? LoaderCircle : FileUp;
+
   const buttons = (tools: Tool[]) =>
     tools.map(({ label, icon: Icon, shortcut, active, disabled: toolDisabled, onClick }) => (
       <button
@@ -588,7 +636,7 @@ function DocBody({
         title={shortcut ? `${label} (${formatShortcut(shortcut, mac)})` : label}
         disabled={disabled || toolDisabled}
         onClick={onClick}
-        className="grid size-8 place-items-center rounded-md text-foreground/80 outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-40 disabled:hover:bg-transparent aria-pressed:bg-primary/10 aria-pressed:text-primary"
+        className={toolClass}
       >
         <Icon aria-hidden className="size-4" />
       </button>
@@ -635,6 +683,19 @@ function DocBody({
     buttons(marks),
     buttons(lists),
     buttons(blocks),
+    <Fragment key="insert">
+      <input ref={fileInput} type="file" accept=".txt,.md,.docx" hidden onChange={insertFile} />
+      <button
+        type="button"
+        aria-label="Insert from file"
+        title="Insert from file (.txt, .md, .docx, up to 2 MB)"
+        disabled={disabled || inserting}
+        onClick={() => fileInput.current?.click()}
+        className={toolClass}
+      >
+        <InsertIcon aria-hidden className={cn("size-4", inserting && "animate-spin")} />
+      </button>
+    </Fragment>,
   ];
 
   return (
@@ -649,6 +710,18 @@ function DocBody({
             </Fragment>
           ))}
         </div>
+        {insertError && (
+          <div className="border-t bg-muted px-4 py-2">
+            <Alert variant="destructive" className="mx-auto max-w-[816px]">
+              <AlertDescription>{insertError}</AlertDescription>
+              <AlertAction>
+                <Button variant="ghost" size="icon-xs" aria-label="Dismiss" onClick={() => setInsertError("")}>
+                  <X />
+                </Button>
+              </AlertAction>
+            </Alert>
+          </div>
+        )}
       </div>
       {children}
 
