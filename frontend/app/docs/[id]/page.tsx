@@ -217,8 +217,13 @@ function DocEditor({
         bold: editor.isActive("bold"),
         italic: editor.isActive("italic"),
         underline: editor.isActive("underline"),
+        strike: editor.isActive("strike"),
+        code: editor.isActive("code"),
         h1: editor.isActive("heading", { level: 1 }),
         h2: editor.isActive("heading", { level: 2 }),
+        h3: editor.isActive("heading", { level: 3 }),
+        blockquote: editor.isActive("blockquote"),
+        codeBlock: editor.isActive("codeBlock"),
         bulletList: editor.isActive("bulletList"),
         orderedList: editor.isActive("orderedList"),
         canUndo: editor.can().undo(),
@@ -333,10 +338,15 @@ function DocEditor({
     { label: "Bold", text: "B", className: "font-bold", active: state?.bold, onClick: run((c) => c.toggleBold()) },
     { label: "Italic", text: "I", className: "italic", active: state?.italic, onClick: run((c) => c.toggleItalic()) },
     { label: "Underline", text: "U", className: "underline", active: state?.underline, onClick: run((c) => c.toggleUnderline()) },
+    { label: "Strikethrough", text: "S", className: "line-through", active: state?.strike, onClick: run((c) => c.toggleStrike()) },
+    { label: "Inline code", text: "</>", className: "font-mono", active: state?.code, onClick: run((c) => c.toggleCode()) },
     { label: "Heading 1", text: "H1", active: state?.h1, onClick: run((c) => c.toggleHeading({ level: 1 })) },
     { label: "Heading 2", text: "H2", active: state?.h2, onClick: run((c) => c.toggleHeading({ level: 2 })) },
+    { label: "Heading 3", text: "H3", active: state?.h3, onClick: run((c) => c.toggleHeading({ level: 3 })) },
     { label: "Bullet list", text: "List", active: state?.bulletList, onClick: run((c) => c.toggleBulletList()) },
     { label: "Numbered list", text: "1. List", active: state?.orderedList, onClick: run((c) => c.toggleOrderedList()) },
+    { label: "Quote", text: "Quote", active: state?.blockquote, onClick: run((c) => c.toggleBlockquote()) },
+    { label: "Code block", text: "Code", className: "font-mono", active: state?.codeBlock, onClick: run((c) => c.toggleCodeBlock()) },
   ];
 
   const buttonClass =
@@ -423,6 +433,9 @@ function DocEditor({
             {t.text}
           </button>
         ))}
+        <button type="button" aria-label="Divider" disabled={!editor} onClick={run((c) => c.setHorizontalRule())} className={buttonClass}>
+          Divider
+        </button>
         <span aria-hidden className="mx-1 w-px self-stretch bg-border" />
         <button type="button" aria-label="Undo" disabled={!state?.canUndo} onClick={run((c) => c.undo())} className={buttonClass}>
           Undo
