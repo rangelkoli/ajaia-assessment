@@ -1,11 +1,13 @@
 from datetime import datetime, timezone
+from pathlib import PurePath
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, UploadFile
 from pydantic import BaseModel, StringConstraints, field_serializer, field_validator
 from sqlmodel import Session, select
 
 from app.deps import DbSession, get_current_user
+from app.importers import MAX_IMPORT_BYTES, UnreadableFile, UnsupportedFileType, file_to_html
 from app.models import Document, DocumentShare, User, utcnow
 
 router = APIRouter(prefix="/documents")
@@ -96,6 +98,28 @@ def list_documents(user: CurrentUser, session: DbSession) -> DocumentList:
 @router.post("", status_code=201)
 def create_document(user: CurrentUser, session: DbSession, body: DocumentCreate | None = None) -> DocumentOut:
     document = Document(owner_id=user.id, title=(body or DocumentCreate()).title, content=empty_doc())
+    session.add(document)
+    session.commit()
+    session.refresh(document)
+    return document_out(document)
+
+
+@router.post("/import", status_code=201)
+def import_document(file: UploadFile, user: CurrentUser, session: DbSession) -> DocumentOut:
+    # ponytail: python-multipart spools the whole body before this runs, so the cap protects the
+    # converters and the database, not bandwidth. Add a Content-Length guard if abuse shows up.
+    data = file.file.read(MAX_IMPORT_BYTES + 1)
+    if len(data) > MAX_IMPORT_BYTES:
+        raise HTTPException(413, "Files must be 2 MB or smaller.")
+    filename = (file.filename or "").replace("\x00", "")
+    try:
+        seed_html = file_to_html(filename, data)
+    except UnsupportedFileType:
+        raise HTTPException(415, "Only .txt, .md, and .docx files can be imported.")
+    except UnreadableFile as error:
+        raise HTTPException(422, str(error))
+    title = PurePath(filename).stem.strip()[:200] or "Imported document"
+    document = Document(owner_id=user.id, title=title, content=None, seed_html=seed_html)
     session.add(document)
     session.commit()
     session.refresh(document)
