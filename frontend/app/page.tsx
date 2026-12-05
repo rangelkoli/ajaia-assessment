@@ -3,6 +3,10 @@
 import { useState } from "react";
 import { clearToken } from "@/lib/api";
 import { useMe } from "@/lib/useMe";
+import { AuthShell } from "@/components/auth-shell";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
 export default function Home() {
   const state = useMe();
@@ -18,28 +22,39 @@ export default function Home() {
   }
 
   return (
-    <main className="auth-shell">
-      <section className="auth-column" aria-labelledby="home-heading">
-        <p className="auth-brand">Ajaia Docs</p>
-        <h1 id="home-heading">Your account</h1>
-        {state.kind === "loading" && <p role="status">Checking your session…</p>}
+    <AuthShell labelledBy="home-heading">
+      <CardHeader>
+        <CardTitle>
+          <h1 id="home-heading" className="text-2xl font-semibold tracking-tight">Your account</h1>
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="grid gap-4">
+        {state.kind === "loading" && (
+          <p role="status" className="text-sm text-muted-foreground">Checking your session…</p>
+        )}
         {state.kind === "error" && (
           <>
-            <p className="auth-error" role="alert">{state.message}</p>
-            <button className="auth-primary" onClick={() => window.location.reload()}>Try again</button>
+            <Alert variant="destructive">
+              <AlertDescription>{state.message}</AlertDescription>
+            </Alert>
+            <Button size="lg" className="h-10 w-full" onClick={() => window.location.reload()}>Try again</Button>
           </>
         )}
         {state.kind === "ready" && (
           <>
-            <div className="auth-profile">
-              <p>{state.account.name}</p>
-              <p className="auth-muted">{state.account.email}</p>
+            <div className="break-words">
+              <p className="font-medium">{state.account.name}</p>
+              <p className="text-sm text-muted-foreground">{state.account.email}</p>
             </div>
-            {logoutError && <p className="auth-error" role="alert">{logoutError}</p>}
-            <button className="auth-primary" onClick={logout}>Log out</button>
+            {logoutError && (
+              <Alert variant="destructive">
+                <AlertDescription>{logoutError}</AlertDescription>
+              </Alert>
+            )}
+            <Button size="lg" className="h-10 w-full" onClick={logout}>Log out</Button>
           </>
         )}
-      </section>
-    </main>
+      </CardContent>
+    </AuthShell>
   );
 }
