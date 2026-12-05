@@ -1,14 +1,17 @@
-from datetime import datetime, timezone
+from collections.abc import Iterable
+from datetime import datetime
 from pathlib import PurePath
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile
 from pydantic import BaseModel, StringConstraints, field_serializer, field_validator
-from sqlmodel import Session, select
+from sqlmodel import Session, func, select
 
+from app.access import accessible_document, owned_document
 from app.deps import DbSession, get_current_user
 from app.importers import MAX_IMPORT_BYTES, UnreadableFile, UnsupportedFileType, file_to_html
 from app.models import Document, DocumentShare, User, utcnow
+from app.schemas import Person, person_for, serialize_utc
 
 router = APIRouter(prefix="/documents")
 CurrentUser = Annotated[User, Depends(get_current_user)]
@@ -43,17 +46,16 @@ class DocumentContent(BaseModel):
 class DocumentSummary(BaseModel):
     id: int
     title: str
+    owner: Person
+    share_count: int
     updated_at: datetime
 
     @field_serializer("updated_at")
     def serialize_updated_at(self, value: datetime) -> str:
-        # SQLite hands back naive datetimes and Postgres hands back the session's zone; both are UTC instants.
-        aware = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
-        return aware.astimezone(timezone.utc).isoformat()
+        return serialize_utc(value)
 
 
 class DocumentOut(DocumentSummary):
-    owner_id: int
     content: dict[str, Any]
     seed_html: str | None
 
@@ -63,36 +65,61 @@ class DocumentList(BaseModel):
     shared: list[DocumentSummary]
 
 
-def document_out(document: Document) -> DocumentOut:
+def document_out(session: Session, document: Document, *, share_count: int | None = None) -> DocumentOut:
+    owner_user = session.get(User, document.owner_id)
+    if owner_user is None:
+        raise RuntimeError("Document owner missing")
+    count = (
+        share_count
+        if share_count is not None
+        else session.exec(
+            select(func.count()).select_from(DocumentShare).where(DocumentShare.document_id == document.id)
+        ).one()
+    )
     return DocumentOut(
-        id=document.id, title=document.title, owner_id=document.owner_id,
+        id=document.id,
+        title=document.title,
+        owner=person_for(owner_user),
+        share_count=count,
         content=document.content or empty_doc(),
         seed_html=document.seed_html if document.content is None else None,
         updated_at=document.updated_at,
     )
 
 
-def accessible_document(session: Session, document_id: int, user: User) -> Document:
-    document = session.get(Document, document_id) if 0 < document_id <= 2**31 - 1 else None
-    if document is None or (
-        document.owner_id != user.id and session.get(DocumentShare, (document_id, user.id)) is None
-    ):
-        raise HTTPException(404, "Document not found")
-    return document
+def summarize_rows(rows: Iterable[tuple[int, str, datetime, User, int]]) -> list[DocumentSummary]:
+    return [
+        DocumentSummary(
+            id=doc_id,
+            title=title,
+            owner=person_for(owner),
+            share_count=share_count,
+            updated_at=updated_at,
+        )
+        for doc_id, title, updated_at, owner, share_count in rows
+    ]
 
 
 @router.get("")
 def list_documents(user: CurrentUser, session: DbSession) -> DocumentList:
-    columns = select(Document.id, Document.title, Document.updated_at)
+    share_count_col = (
+        select(func.count(DocumentShare.user_id))
+        .where(DocumentShare.document_id == Document.id)
+        .correlate(Document)
+        .scalar_subquery()
+        .label("share_count")
+    )
+    base = select(Document.id, Document.title, Document.updated_at, User, share_count_col).join(
+        User, Document.owner_id == User.id
+    )
     newest_first = (Document.updated_at.desc(), Document.id.desc())
-    owned = session.exec(columns.where(Document.owner_id == user.id).order_by(*newest_first))
+    owned = session.exec(base.where(Document.owner_id == user.id).order_by(*newest_first))
     shared = session.exec(
-        columns.join(DocumentShare).where(DocumentShare.user_id == user.id).order_by(*newest_first)
+        base.join(DocumentShare, Document.id == DocumentShare.document_id)
+        .where(DocumentShare.user_id == user.id)
+        .order_by(*newest_first)
     )
-    return DocumentList(
-        owned=[DocumentSummary.model_validate(row, from_attributes=True) for row in owned],
-        shared=[DocumentSummary.model_validate(row, from_attributes=True) for row in shared],
-    )
+    return DocumentList(owned=summarize_rows(owned), shared=summarize_rows(shared))
 
 
 @router.post("", status_code=201)
@@ -101,7 +128,7 @@ def create_document(user: CurrentUser, session: DbSession, body: DocumentCreate 
     session.add(document)
     session.commit()
     session.refresh(document)
-    return document_out(document)
+    return document_out(session, document, share_count=0)
 
 
 @router.post("/import", status_code=201)
@@ -123,25 +150,23 @@ def import_document(file: UploadFile, user: CurrentUser, session: DbSession) -> 
     session.add(document)
     session.commit()
     session.refresh(document)
-    return document_out(document)
+    return document_out(session, document, share_count=0)
 
 
 @router.get("/{document_id}")
 def get_document(document_id: int, user: CurrentUser, session: DbSession) -> DocumentOut:
-    return document_out(accessible_document(session, document_id, user))
+    return document_out(session, accessible_document(session, document_id, user))
 
 
 @router.patch("/{document_id}")
 def rename_document(document_id: int, body: DocumentRename, user: CurrentUser, session: DbSession) -> DocumentOut:
-    document = accessible_document(session, document_id, user)
-    if document.owner_id != user.id:
-        raise HTTPException(403, "Only the owner can rename this document")
+    document = owned_document(session, document_id, user, action="rename this document")
     document.title = body.title
     document.updated_at = utcnow()
     session.add(document)
     session.commit()
     session.refresh(document)
-    return document_out(document)
+    return document_out(session, document)
 
 
 @router.put("/{document_id}/content")
@@ -153,4 +178,4 @@ def save_content(document_id: int, body: DocumentContent, user: CurrentUser, ses
     session.add(document)
     session.commit()
     session.refresh(document)
-    return document_out(document)
+    return document_out(session, document)
