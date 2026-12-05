@@ -1,3 +1,5 @@
+import type { JSONContent } from "@tiptap/react";
+
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 const TOKEN_KEY = "ajaia_token";
 
@@ -7,6 +9,10 @@ export type Account = {
   name: string;
   color: string;
 };
+
+export type DocumentSummary = { id: number; title: string; updated_at: string };
+export type DocumentList = { owned: DocumentSummary[]; shared: DocumentSummary[] };
+export type Document = DocumentSummary & { content: JSONContent };
 
 export class ApiError extends Error {
   constructor(public readonly status: number, message: string) {
@@ -103,4 +109,53 @@ export function saveSession(payload: unknown): void {
     throw new Error("Ajaia Docs returned an unexpected response. Try again.");
   }
   setToken(payload.token);
+}
+
+function unexpectedResponse(): Error {
+  return new Error("Ajaia Docs returned an unexpected response. Try again.");
+}
+
+function parseSummary(item: unknown): DocumentSummary {
+  if (
+    item && typeof item === "object" &&
+    "id" in item && typeof item.id === "number" &&
+    "title" in item && typeof item.title === "string" &&
+    "updated_at" in item && typeof item.updated_at === "string"
+  ) {
+    return { id: item.id, title: item.title, updated_at: item.updated_at };
+  }
+  throw unexpectedResponse();
+}
+
+function parseDocument(payload: unknown): Document {
+  const summary = parseSummary(payload);
+  const content = (payload as { content?: unknown }).content;
+  if (!content || typeof content !== "object" || !("type" in content) || content.type !== "doc") {
+    throw unexpectedResponse();
+  }
+  return { ...summary, content: content as JSONContent };
+}
+
+export async function listDocuments(): Promise<DocumentList> {
+  const payload = await api("/documents");
+  if (
+    !payload || typeof payload !== "object" ||
+    !("owned" in payload) || !Array.isArray(payload.owned) ||
+    !("shared" in payload) || !Array.isArray(payload.shared)
+  ) {
+    throw unexpectedResponse();
+  }
+  return { owned: payload.owned.map(parseSummary), shared: payload.shared.map(parseSummary) };
+}
+
+export async function createDocument(): Promise<Document> {
+  return parseDocument(await api("/documents", { method: "POST", json: {} }));
+}
+
+export async function getDocument(id: string): Promise<Document> {
+  return parseDocument(await api(`/documents/${encodeURIComponent(id)}`));
+}
+
+export async function updateDocument(id: number, body: { title: string; content: JSONContent }): Promise<Document> {
+  return parseDocument(await api(`/documents/${id}`, { method: "PUT", json: body }));
 }
