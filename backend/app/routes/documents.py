@@ -12,11 +12,11 @@ from sqlmodel import Session, func, select
 from app.access import accessible_document, owned_document
 from app.deps import DbSession, get_current_user
 from app.importers import MAX_IMPORT_BYTES, UnreadableFile, UnsupportedFileType, file_to_html
+from app.collab import DOCUMENT_DELETED
 from app.models import Document, DocumentShare, User, utcnow
 from app.schemas import Person, person_for, serialize_utc
 
 router = APIRouter(prefix="/documents")
-DOCUMENT_DELETED = 4404
 CurrentUser = Annotated[User, Depends(get_current_user)]
 Title = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200, pattern=r"^[^\x00]*$"),

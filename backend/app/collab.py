@@ -6,15 +6,25 @@ import anyio
 from anyio import to_thread
 from anyio.abc import TaskGroup
 from fastapi import WebSocket, WebSocketDisconnect
-from pycrdt import Decoder, Encoder, TransactionEvent, YMessageType, create_awareness_message, read_message
+from pycrdt import (
+    Decoder,
+    Encoder,
+    TransactionEvent,
+    YMessageType,
+    create_awareness_message,
+    merge_updates,
+    read_message,
+)
 from pycrdt.websocket import YRoom
 from pycrdt.websocket.websocket_server import exception_logger
 from sqlalchemy import Engine
-from sqlmodel import Session
+from sqlmodel import Session, select
 
-from app.models import Document, utcnow
+from app.models import Document, DocumentShare, utcnow
 
 SAVE_INTERVAL = 2.0
+ACCESS_REVOKED = 4403
+DOCUMENT_DELETED = 4404
 log = logging.getLogger(__name__)
 
 AwarenessEntry = tuple[int, int, dict | None]
@@ -135,13 +145,18 @@ class Room:
     ready: anyio.Event = field(default_factory=anyio.Event)
     save_lock: anyio.Lock = field(default_factory=anyio.Lock)
     dirty: bool = False
+    applying_stored: bool = False
 
     def mark_dirty(self, _event: TransactionEvent) -> None:
-        self.dirty = True
+        # Edits pulled from the DB are already stored; only local edits need writing back.
+        if not self.applying_stored:
+            self.dirty = True
 
 
-# ponytail: rooms live in this process's memory, so the API must run as a single instance.
-# Scaling out needs a shared pub/sub (e.g. Redis) between instances.
+# ponytail: Vercel spreads sockets across function instances, each with its own in-memory rooms.
+# Every SAVE_INTERVAL a room merges its state with the DB row and rechecks access, so edits reach
+# other instances within ~2 intervals and revocations within one. Presence (carets, avatars) stays
+# per instance. Swap the DB poll for Redis pub/sub if that lag or the per-room query load matters.
 class CollabHub:
     def __init__(self, engine: Engine, task_group: TaskGroup):
         self._engine = engine
@@ -167,7 +182,7 @@ class CollabHub:
             with anyio.CancelScope(shield=True):
                 await self._leave(document_id, room, channel)
 
-    async def kick(self, document_id: int, user_id: int | None = None, code: int = 4403) -> None:
+    async def kick(self, document_id: int, user_id: int | None = None, code: int = ACCESS_REVOKED) -> None:
         room = self._rooms.get(document_id)
         if room is None:
             return
@@ -178,7 +193,7 @@ class CollabHub:
     async def close(self) -> None:
         rooms, self._rooms = self._rooms, {}
         for document_id, room in rooms.items():
-            await self._save(document_id, room)
+            await self._sync(document_id, room)
             if room.yroom.started.is_set():
                 await room.yroom.stop()
 
@@ -202,7 +217,7 @@ class CollabHub:
         channel.forget()
         if room.channels or self._rooms.get(document_id) is not room:
             return
-        await self._save(document_id, room)
+        await self._sync(document_id, room)
         # Still dirty means the save failed; keep the room so the save loop retries.
         if room.channels or room.dirty or self._rooms.get(document_id) is not room:
             return
@@ -212,31 +227,50 @@ class CollabHub:
     async def _save_loop(self, document_id: int, room: Room) -> None:
         while self._rooms.get(document_id) is room:
             await anyio.sleep(SAVE_INTERVAL)
-            await self._save(document_id, room)
+            await self._sync(document_id, room)
 
-    async def _save(self, document_id: int, room: Room) -> None:
+    async def _sync(self, document_id: int, room: Room) -> None:
         async with room.save_lock:
-            if not room.dirty:
-                return
+            local = room.yroom.ydoc.get_update() if room.dirty else None
             room.dirty = False
-            state = room.yroom.ydoc.get_update()
             try:
-                await to_thread.run_sync(self._store, document_id, state)
+                synced = await to_thread.run_sync(self._exchange, document_id, local)
             except Exception:
-                room.dirty = True
-                log.exception("Saving document %s failed", document_id)
+                room.dirty = room.dirty or local is not None
+                log.exception("Syncing document %s failed", document_id)
+                return
+        if synced is None:
+            await self.kick(document_id, None, DOCUMENT_DELETED)
+            return
+        stored, allowed = synced
+        if stored:
+            room.applying_stored = True
+            try:
+                room.yroom.ydoc.apply_update(stored)
+            finally:
+                room.applying_stored = False
+        for user_id in {channel.user_id for channel in room.channels} - allowed:
+            await self.kick(document_id, user_id)
 
     def _load(self, document_id: int) -> bytes | None:
         with Session(self._engine) as session:
             document = session.get(Document, document_id)
             return document.ydoc_state if document else None
 
-    def _store(self, document_id: int, state: bytes) -> None:
+    def _exchange(self, document_id: int, local: bytes | None) -> tuple[bytes | None, set[int]] | None:
+        """Merges local edits into the stored state; returns that state and who may still edit, or None if deleted."""
         with Session(self._engine) as session:
-            document = session.get(Document, document_id)
+            query = select(Document).where(Document.id == document_id)
+            # Row lock so two instances merging at once don't overwrite each other.
+            document = session.exec(query.with_for_update() if local else query).first()
             if document is None:
-                return
-            document.ydoc_state = state
-            document.updated_at = utcnow()
-            session.add(document)
+                return None
+            if local:
+                document.ydoc_state = merge_updates(document.ydoc_state, local) if document.ydoc_state else local
+                document.updated_at = utcnow()
+                session.add(document)
+            shared = session.exec(select(DocumentShare.user_id).where(DocumentShare.document_id == document_id))
+            allowed = {document.owner_id, *shared}
+            stored = document.ydoc_state
             session.commit()
+            return stored, allowed

@@ -48,7 +48,9 @@ The server saves the shared document about every 2 seconds while people edit, an
 
 The owner can delete a document from the trash icon on its dashboard row, after confirming. Deleting removes it for everyone it was shared with. Anyone who has it open sees "This document was deleted." and their editor turns read-only. Deletion can't be undone.
 
-The live connection is a WebSocket at `/ws/collab/{id}` on the backend. Set `NEXT_PUBLIC_WS_URL` in `frontend/.env.local` to the backend's WebSocket base, for example `ws://localhost:8000/ws`. Open documents are kept in the memory of one backend process, so run a single backend instance.
+The live connection is a WebSocket at `/ws/collab/{id}` on the backend. Set `NEXT_PUBLIC_WS_URL` in `frontend/.env.local` to the backend's WebSocket base, for example `ws://localhost:8000/ws`. Each backend instance keeps its open documents in memory and merges them with Postgres every 2 seconds, so several instances (as on Vercel) stay in sync: edits reach collaborators on another instance within a few seconds, and cursors and avatars show only for people on the same instance.
+
+On Vercel, set the backend project's Root Directory to `backend`. It runs `asgi.py`, which `[tool.vercel]` in `pyproject.toml` names as the entrypoint, and needs `DATABASE_URL` (Postgres, not SQLite), `SECRET_KEY` and `CORS_ORIGIN` set to the frontend's URL. Set the frontend project's Root Directory to `frontend`, with `NEXT_PUBLIC_API_URL` set to the backend's `https://` URL and `NEXT_PUBLIC_WS_URL` set to its `wss://…/ws` URL.
 
 ## Presence
 

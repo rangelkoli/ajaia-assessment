@@ -237,3 +237,39 @@ def test_deleting_document_closes_every_socket_with_4404(client, alice, bob):
             assert closed.value.code == 4404
 
     assert_closed(client, f"/ws/collab/{doc_id}", ["ajaia.collab", alice["Authorization"].removeprefix("Bearer ")], 4403)
+
+
+def test_instances_share_edits_and_revocations_through_the_database(tmp_path, settings, monkeypatch):
+    # Vercel can put two collaborators on different function instances; the shared DB row links them.
+    monkeypatch.setattr("app.collab.SAVE_INTERVAL", 0.05)
+    shared = replace(settings, database_url=f"sqlite:///{tmp_path / 'shared.db'}")
+    with TestClient(create_app(shared)) as one, TestClient(create_app(shared)) as two:
+        alice = auth(one, "alice@ajaia.test", settings.demo_password)
+        bob = auth(two, "bob@ajaia.test", settings.demo_password)
+        bob_id = two.get("/me", headers=bob).json()["id"]
+        doc_id = create_doc(one, alice)
+        share(one, doc_id, alice, "bob@ajaia.test")
+
+        with collab(one, doc_id, alice) as alice_ws, collab(two, doc_id, bob) as bob_ws:
+            alice_doc, bob_doc = Doc(), Doc()
+            sync(alice_ws, alice_doc)
+            sync(bob_ws, bob_doc)
+
+            write(alice_ws, alice_doc, "from alice")
+            while "from alice" not in body_text(bob_doc):
+                receive_one(bob_ws, bob_doc)
+            write(bob_ws, bob_doc, "from bob")
+            while "from bob" not in body_text(alice_doc):
+                receive_one(alice_ws, alice_doc)
+
+            # Revoked through instance one while Bob's socket lives on instance two.
+            assert one.delete(f"/documents/{doc_id}/shares/{bob_id}", headers=alice).status_code == 204
+            with pytest.raises(WebSocketDisconnect) as kicked:
+                while True:
+                    receive_one(bob_ws, bob_doc)
+            assert kicked.value.code == 4403
+
+    with TestClient(create_app(shared)) as three:
+        alice = auth(three, "alice@ajaia.test", settings.demo_password)
+        saved = read_text(three, doc_id, alice)
+    assert "from alice" in saved and "from bob" in saved
