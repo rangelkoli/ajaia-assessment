@@ -572,6 +572,8 @@ function DocBody({
         aria-pressed={active}
         title={shortcut ? `${label} (${formatShortcut(shortcut, mac)})` : label}
         disabled={disabled || toolDisabled}
+        // Keeps focus and selection in the editor, so a click never blurs it the way it would in a form.
+        onMouseDown={(e) => e.preventDefault()}
         onClick={onClick}
         className="grid size-8 place-items-center rounded-md text-foreground/80 outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-40 disabled:hover:bg-transparent aria-pressed:bg-primary/10 aria-pressed:text-primary"
       >
