@@ -6,16 +6,38 @@ import Collaboration from "@tiptap/extension-collaboration";
 import CollaborationCaret from "@tiptap/extension-collaboration-caret";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useEffect, useEffectEvent, useRef, useState, type CSSProperties, type RefObject } from "react";
-import { Users } from "lucide-react";
+import { Fragment, useEffect, useEffectEvent, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import {
+  Bold,
+  CloudAlert,
+  CloudCheck,
+  CloudOff,
+  Code,
+  FileText,
+  Italic,
+  List,
+  ListOrdered,
+  LoaderCircle,
+  Lock,
+  LogOut,
+  Minus,
+  Quote,
+  Redo2,
+  SquareCode,
+  Strikethrough,
+  Underline,
+  Undo2,
+  Users,
+  type LucideIcon,
+} from "lucide-react";
 import * as Y from "yjs";
 import { ApiError, expireSession, getDocument, getToken, renameDocument, type Account, type Document } from "@/lib/api";
 import { openCollab, seed, type Collab } from "@/lib/collab";
 import { initials, shareCountLabel } from "@/lib/format";
 import { Pagination, pageCount } from "@/lib/pagination";
 import { useMe } from "@/lib/useMe";
+import { cn } from "@/lib/utils";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ShareDialog } from "@/components/share-dialog";
 
@@ -32,51 +54,92 @@ type SavePhase =
 
 type Connection = "connecting" | "live" | "offline" | "revoked" | "unauthorized";
 
+type Status = { label: string; icon: LucideIcon };
+
 // `atRisk`: local edits may not have reached the server yet.
-const CONNECTION: Record<Connection, { label: string; canEdit: boolean; atRisk: boolean }> = {
-  connecting: { label: "Connecting…", canEdit: false, atRisk: false },
-  live: { label: "Live", canEdit: true, atRisk: false },
-  offline: { label: "Offline, reconnecting…", canEdit: true, atRisk: true },
-  revoked: { label: "Access removed", canEdit: false, atRisk: false },
-  unauthorized: { label: "Signed out", canEdit: false, atRisk: false },
+const CONNECTION: Record<Connection, Status & { canEdit: boolean; atRisk: boolean }> = {
+  connecting: { label: "Connecting…", icon: LoaderCircle, canEdit: false, atRisk: false },
+  live: { label: "Live", icon: CloudCheck, canEdit: true, atRisk: false },
+  offline: { label: "Offline, reconnecting…", icon: CloudOff, canEdit: true, atRisk: true },
+  revoked: { label: "Access removed", icon: Lock, canEdit: false, atRisk: false },
+  unauthorized: { label: "Signed out", icon: LogOut, canEdit: false, atRisk: false },
 };
+
+type Tool = {
+  label: string;
+  icon: LucideIcon;
+  shortcut?: string;
+  // Set only on toggles; actions like Undo carry no aria-pressed.
+  active?: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+};
+
+const TEXT_STYLES = [
+  { label: "Normal text", level: 0, shortcut: "Mod-Alt-0" },
+  { label: "Heading 1", level: 1, shortcut: "Mod-Alt-1" },
+  { label: "Heading 2", level: 2, shortcut: "Mod-Alt-2" },
+  { label: "Heading 3", level: 3, shortcut: "Mod-Alt-3" },
+] as const;
+
+type Zoom = "fit" | number;
+const ZOOMS: Zoom[] = ["fit", 0.5, 0.75, 0.9, 1, 1.25, 1.5, 2];
+const PAGE_PX = 816;
+
+const MAC_KEYS: Record<string, string> = { Mod: "⌘", Shift: "⇧", Alt: "⌥" };
+
+const formatShortcut = (shortcut: string, mac: boolean) =>
+  mac
+    ? shortcut
+        .split("-")
+        .map((key) => MAC_KEYS[key] ?? key)
+        .join("")
+    : shortcut.replace("Mod", "Ctrl").replaceAll("-", "+");
 
 const AUTH_EXPIRED = 4401;
 const AUTOSAVE_DELAY_MS = 800;
 const AUTOSAVE_RETRY_MS = 5000;
+
+const STICKY = "sticky top-0 z-10 border-b bg-background";
 
 const extensions = [StarterKit.configure({ link: false, undoRedo: false }), Pagination];
 const schema = getSchema(extensions);
 
 const errorMessage = (error: unknown) => (error instanceof Error ? error.message : "Something went wrong.");
 
-export default function DocPage() {
-  const me = useMe();
-  const dirtyRef = useRef(false);
-
+function Padded({ children }: { children: ReactNode }) {
   return (
-    <main className="mx-auto w-full max-w-[60rem] px-6 py-8">
-      <Link
-        href="/"
-        onClick={(e) => {
-          if (dirtyRef.current && !window.confirm("Leave with unsaved changes?")) e.preventDefault();
-        }}
-        className="text-sm text-muted-foreground hover:text-foreground"
-      >
+    <div className="mx-auto w-full max-w-[60rem] px-6 py-8">
+      <Link href="/" className="text-sm text-muted-foreground hover:text-foreground">
         ← All documents
       </Link>
-      {me.kind === "loading" && <p className="mt-8 text-sm text-muted-foreground">Loading document…</p>}
-      {me.kind === "error" && (
-        <Alert variant="destructive" className="mt-8">
-          <AlertDescription>{me.message}</AlertDescription>
-        </Alert>
+      {children}
+    </div>
+  );
+}
+
+export default function DocPage() {
+  const me = useMe();
+
+  return (
+    <main className="flex flex-1 flex-col">
+      {me.kind === "ready" ? (
+        <DocLoader account={me.account} />
+      ) : (
+        <Padded>
+          {me.kind === "loading" && <p className="mt-8 text-sm text-muted-foreground">Loading document…</p>}
+          {me.kind === "error" && (
+            <Alert variant="destructive" className="mt-8">
+              <AlertDescription>{me.message}</AlertDescription>
+            </Alert>
+          )}
+        </Padded>
       )}
-      {me.kind === "ready" && <DocLoader account={me.account} dirtyRef={dirtyRef} />}
     </main>
   );
 }
 
-function DocLoader({ account, dirtyRef }: { account: Account; dirtyRef: RefObject<boolean> }) {
+function DocLoader({ account }: { account: Account }) {
   const { id } = useParams<{ id: string }>();
   const [load, setLoad] = useState<LoadState>({ kind: "loading" });
   const [attempt, setAttempt] = useState(0);
@@ -102,8 +165,26 @@ function DocLoader({ account, dirtyRef }: { account: Account; dirtyRef: RefObjec
     };
   }, [id, attempt]);
 
+  if (load.kind === "ready") {
+    return (
+      <DocEditor
+        key={load.doc.id}
+        doc={load.doc}
+        account={account}
+        onRetryRefresh={load.refreshFailed ? () => setAttempt((n) => n + 1) : undefined}
+        onShareCountChange={(count) =>
+          setLoad((current) =>
+            current.kind === "ready" && current.doc.share_count !== count
+              ? { ...current, doc: { ...current.doc, share_count: count } }
+              : current,
+          )
+        }
+      />
+    );
+  }
+
   return (
-    <>
+    <Padded>
       {load.kind === "loading" && <p className="mt-8 text-sm text-muted-foreground">Loading document…</p>}
       {load.kind === "not-found" && (
         <div className="mt-8">
@@ -118,44 +199,19 @@ function DocLoader({ account, dirtyRef }: { account: Account; dirtyRef: RefObjec
           <AlertDescription>Could not load document. {load.message}</AlertDescription>
         </Alert>
       )}
-      {load.kind === "ready" && load.refreshFailed && (
-        <Alert variant="destructive" className="mt-6">
-          <AlertDescription className="flex items-center justify-between gap-4">
-            Couldn&apos;t refresh this document.
-            <Button size="sm" variant="outline" onClick={() => setAttempt((n) => n + 1)}>
-              Retry
-            </Button>
-          </AlertDescription>
-        </Alert>
-      )}
-      {load.kind === "ready" && (
-        <DocEditor
-          key={load.doc.id}
-          doc={load.doc}
-          account={account}
-          dirtyRef={dirtyRef}
-          onShareCountChange={(count) =>
-            setLoad((current) =>
-              current.kind === "ready" && current.doc.share_count !== count
-                ? { ...current, doc: { ...current.doc, share_count: count } }
-                : current,
-            )
-          }
-        />
-      )}
-    </>
+    </Padded>
   );
 }
 
 function DocEditor({
   doc,
   account,
-  dirtyRef,
+  onRetryRefresh,
   onShareCountChange,
 }: {
   doc: Document;
   account: Account;
-  dirtyRef: RefObject<boolean>;
+  onRetryRefresh?: () => void;
   onShareCountChange: (count: number) => void;
 }) {
   const [saved, setSaved] = useState(doc);
@@ -172,8 +228,16 @@ function DocEditor({
   const titleDirty = title.trim() !== server.title;
   const isOwner = doc.owner.id === account.id;
   const shareCount = doc.share_count;
-  const { label, canEdit, atRisk } = CONNECTION[connection];
+  const { canEdit, atRisk } = CONNECTION[connection];
   const unsynced = collab !== null && atRisk;
+  // An idle rename flushes on leave; only an in-flight or failed one can be lost.
+  const leaveLoses = unsynced || (titleDirty && phase.kind !== "idle");
+  const status: Status =
+    phase.kind === "saving"
+      ? { label: "Saving…", icon: LoaderCircle }
+      : phase.kind === "error"
+        ? { label: phase.message, icon: CloudAlert }
+        : CONNECTION[connection];
 
   const onSynced = useEffectEvent((next: Collab) => {
     try {
@@ -272,14 +336,6 @@ function DocEditor({
   useEffect(() => () => flush(), []);
 
   useEffect(() => {
-    // An idle rename flushes on leave; only an in-flight or failed one can be lost.
-    dirtyRef.current = unsynced || (titleDirty && phase.kind !== "idle");
-    return () => {
-      dirtyRef.current = false;
-    };
-  }, [unsynced, titleDirty, phase, dirtyRef]);
-
-  useEffect(() => {
     if (!unsynced && !titleDirty) return;
     const token = getToken();
     // An account switch in another tab reloads this one; the old account's edits must not block that.
@@ -290,70 +346,86 @@ function DocEditor({
     return () => window.removeEventListener("beforeunload", warn);
   }, [unsynced, titleDirty]);
 
-  return (
-    <div className="mt-6">
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+  const StatusIcon = status.icon;
+  const header = (
+    <div className="flex h-14 items-center gap-3 bg-background px-4">
+      <Link
+        href="/"
+        aria-label="All documents"
+        onClick={(e) => {
+          if (leaveLoses && !window.confirm("Leave with unsaved changes?")) e.preventDefault();
+        }}
+        className="grid size-9 shrink-0 place-items-center rounded-md outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50"
+      >
+        <FileText aria-hidden className="size-6 text-primary" />
+      </Link>
+      <input
+        value={title}
+        onChange={(e) => setTitleDraft(e.target.value)}
+        readOnly={!isOwner}
+        title={isOwner ? undefined : "Only the owner can rename this document"}
+        aria-label="Document title"
+        placeholder="Untitled"
+        className={cn(
+          "field-sizing-content min-w-24 max-w-md rounded-md bg-transparent px-1.5 py-1 text-lg font-medium outline-none hover:ring-1 hover:ring-border focus-visible:ring-3 focus-visible:ring-ring/50",
+          !isOwner && "cursor-default hover:ring-0",
+        )}
+      />
+      <span
+        role="status"
+        title={status.label}
+        className={cn(
+          "flex min-w-0 items-center gap-1.5 text-xs",
+          phase.kind === "error" ? "text-destructive" : "text-muted-foreground",
+        )}
+      >
+        <StatusIcon aria-hidden className={cn("size-4 shrink-0", status.icon === LoaderCircle && "animate-spin")} />
+        <span className={cn("truncate", phase.kind !== "error" && "hidden sm:inline")}>{status.label}</span>
+      </span>
+      <div className="ml-auto flex shrink-0 items-center gap-3">
         {isOwner ? (
           <>
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge variant="secondary" className="bg-primary/10 text-primary">
-                Owner
-              </Badge>
-              <span className="text-xs text-muted-foreground">{shareCountLabel(shareCount)}</span>
-            </div>
-            <Button type="button" variant="outline" size="sm" onClick={() => setShareOpen(true)}>
-              <Users className="size-3.5" />
+            <span className="hidden text-xs text-muted-foreground sm:inline">{shareCountLabel(shareCount)}</span>
+            <Button type="button" onClick={() => setShareOpen(true)}>
+              <Users />
               {shareCount > 0 ? `Share (${shareCount})` : "Share"}
             </Button>
           </>
         ) : (
-          <>
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge variant="secondary" className="text-muted-foreground">
-                <Users className="size-3" />
-                Shared with you
-              </Badge>
-              <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-                <span
-                  aria-hidden
-                  className="grid size-4 shrink-0 place-items-center rounded-full text-[10px] font-medium text-white"
-                  style={{ backgroundColor: server.owner.color }}
-                >
-                  {initials(server.owner.name)}
-                </span>
-                Owned by {server.owner.name}
-              </span>
-            </div>
-            {connection !== "revoked" && (
+          connection !== "revoked" && (
+            <span
+              title="Shared with you. Only the owner can rename or share this document"
+              className="inline-flex items-center gap-1.5 rounded-full bg-muted py-1 pr-1 pl-1 text-xs text-muted-foreground sm:pr-2.5"
+            >
               <span
-                className="text-xs text-muted-foreground"
-                title="Only the owner can rename or share this document"
+                aria-hidden
+                className="grid size-5 shrink-0 place-items-center rounded-full text-[10px] font-medium text-white"
+                style={{ backgroundColor: server.owner.color }}
               >
-                Can edit
+                {initials(server.owner.name)}
               </span>
-            )}
-          </>
+              <span className="sr-only sm:not-sr-only">Owned by {server.owner.name}</span>
+            </span>
+          )
         )}
       </div>
-      <div className="flex items-center gap-4">
-        <input
-          value={title}
-          onChange={(e) => setTitleDraft(e.target.value)}
-          readOnly={!isOwner}
-          title={isOwner ? undefined : "Only the owner can rename this document"}
-          aria-label="Document title"
-          placeholder="Untitled"
-          className={`min-w-0 flex-1 rounded-md bg-transparent px-1 py-1 text-2xl font-semibold tracking-tight outline-none focus-visible:ring-3 focus-visible:ring-ring/50 ${
-            !isOwner ? "cursor-default" : ""
-          }`}
-        />
-        <span role="status" className={`shrink-0 text-sm ${phase.kind === "error" ? "text-destructive" : "text-muted-foreground"}`}>
-          {phase.kind === "error" ? phase.message : label}
-        </span>
-      </div>
+    </div>
+  );
 
+  const alerts = (connection === "revoked" || unreadable || onRetryRefresh) && (
+    <div className="flex flex-col gap-2 bg-muted px-4 pt-4">
+      {onRetryRefresh && (
+        <Alert variant="destructive" className="mx-auto max-w-[816px]">
+          <AlertDescription className="flex items-center justify-between gap-4">
+            Couldn&apos;t refresh this document.
+            <Button size="sm" variant="outline" onClick={onRetryRefresh}>
+              Retry
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
       {connection === "revoked" && (
-        <Alert variant="destructive" className="mt-4">
+        <Alert variant="destructive" className="mx-auto max-w-[816px]">
           <AlertDescription className="flex items-center justify-between gap-4">
             The owner removed your access to this document.
             <Link href="/" className="shrink-0 font-medium underline underline-offset-4">
@@ -363,19 +435,33 @@ function DocEditor({
         </Alert>
       )}
       {unreadable && (
-        <Alert variant="destructive" className="mt-4">
+        <Alert variant="destructive" className="mx-auto max-w-[816px]">
           <AlertDescription>This document&apos;s content can&apos;t be displayed.</AlertDescription>
         </Alert>
       )}
+    </div>
+  );
+
+  return (
+    <div className="flex flex-1 flex-col">
       {collab ? (
         <DocBody
           collab={collab}
+          header={header}
           user={{ name: account.name, color: account.color }}
           editable={canEdit && !unreadable}
           onContentError={() => setUnreadable(true)}
-        />
+        >
+          {alerts}
+        </DocBody>
       ) : (
-        connection !== "revoked" && <p className="mt-8 text-sm text-muted-foreground">Loading document…</p>
+        <>
+          <div className={STICKY}>{header}</div>
+          {alerts}
+          {connection !== "revoked" && (
+            <p className="flex-1 bg-muted px-4 py-6 text-center text-sm text-muted-foreground">Loading document…</p>
+          )}
+        </>
       )}
       <ShareDialog
         doc={isOwner && shareOpen ? { id: doc.id, title: server.title, owner: server.owner } : null}
@@ -388,15 +474,20 @@ function DocEditor({
 
 function DocBody({
   collab,
+  header,
+  children,
   user,
   editable,
   onContentError,
 }: {
   collab: Collab;
+  header: ReactNode;
+  children: ReactNode;
   user: { name: string; color: string };
   editable: boolean;
   onContentError: () => void;
 }) {
+  const [zoom, setZoom] = useState<Zoom>("fit");
   const editor = useEditor(
     {
       extensions: [
@@ -410,9 +501,9 @@ function DocBody({
       editable,
       editorProps: {
         attributes: { "aria-label": "Document body" },
-        // Keeps the caret clear of the sticky toolbar.
-        scrollMargin: { top: 80, bottom: 16, left: 0, right: 0 },
-        scrollThreshold: { top: 80, bottom: 16, left: 0, right: 0 },
+        // Keeps the caret clear of the sticky header and toolbar.
+        scrollMargin: { top: 120, bottom: 16, left: 0, right: 0 },
+        scrollThreshold: { top: 120, bottom: 16, left: 0, right: 0 },
       },
     },
     [collab],
@@ -431,9 +522,7 @@ function DocBody({
         underline: editor.isActive("underline"),
         strike: editor.isActive("strike"),
         code: editor.isActive("code"),
-        h1: editor.isActive("heading", { level: 1 }),
-        h2: editor.isActive("heading", { level: 2 }),
-        h3: editor.isActive("heading", { level: 3 }),
+        textStyle: TEXT_STYLES.findIndex((s) => s.level > 0 && editor.isActive("heading", { level: s.level })),
         blockquote: editor.isActive("blockquote"),
         codeBlock: editor.isActive("codeBlock"),
         bulletList: editor.isActive("bulletList"),
@@ -446,65 +535,112 @@ function DocBody({
 
   const pages = state?.pages ?? 1;
   const disabled = !editor || !editable;
+  // DocBody mounts only on the client after the collab sync, so reading navigator here can't mismatch hydration.
+  const mac = /Mac|iPhone|iPad/.test(navigator.userAgent);
 
   const run = (command: (chain: ChainedCommands) => ChainedCommands) => () => {
     if (editor) command(editor.chain().focus()).run();
   };
 
-  const toggles = [
-    { label: "Bold", text: "B", className: "font-bold", active: state?.bold, onClick: run((c) => c.toggleBold()) },
-    { label: "Italic", text: "I", className: "italic", active: state?.italic, onClick: run((c) => c.toggleItalic()) },
-    { label: "Underline", text: "U", className: "underline", active: state?.underline, onClick: run((c) => c.toggleUnderline()) },
-    { label: "Strikethrough", text: "S", className: "line-through", active: state?.strike, onClick: run((c) => c.toggleStrike()) },
-    { label: "Inline code", text: "</>", className: "font-mono", active: state?.code, onClick: run((c) => c.toggleCode()) },
-    { label: "Heading 1", text: "H1", active: state?.h1, onClick: run((c) => c.toggleHeading({ level: 1 })) },
-    { label: "Heading 2", text: "H2", active: state?.h2, onClick: run((c) => c.toggleHeading({ level: 2 })) },
-    { label: "Heading 3", text: "H3", active: state?.h3, onClick: run((c) => c.toggleHeading({ level: 3 })) },
-    { label: "Bullet list", text: "List", active: state?.bulletList, onClick: run((c) => c.toggleBulletList()) },
-    { label: "Numbered list", text: "1. List", active: state?.orderedList, onClick: run((c) => c.toggleOrderedList()) },
-    { label: "Quote", text: "Quote", active: state?.blockquote, onClick: run((c) => c.toggleBlockquote()) },
-    { label: "Code block", text: "Code", className: "font-mono", active: state?.codeBlock, onClick: run((c) => c.toggleCodeBlock()) },
+  const history: Tool[] = [
+    { label: "Undo", icon: Undo2, shortcut: "Mod-Z", disabled: !state?.canUndo, onClick: run((c) => c.undo()) },
+    { label: "Redo", icon: Redo2, shortcut: "Mod-Shift-Z", disabled: !state?.canRedo, onClick: run((c) => c.redo()) },
+  ];
+  const marks: Tool[] = [
+    { label: "Bold", icon: Bold, shortcut: "Mod-B", active: !!state?.bold, onClick: run((c) => c.toggleBold()) },
+    { label: "Italic", icon: Italic, shortcut: "Mod-I", active: !!state?.italic, onClick: run((c) => c.toggleItalic()) },
+    { label: "Underline", icon: Underline, shortcut: "Mod-U", active: !!state?.underline, onClick: run((c) => c.toggleUnderline()) },
+    { label: "Strikethrough", icon: Strikethrough, shortcut: "Mod-Shift-S", active: !!state?.strike, onClick: run((c) => c.toggleStrike()) },
+    { label: "Inline code", icon: Code, shortcut: "Mod-E", active: !!state?.code, onClick: run((c) => c.toggleCode()) },
+  ];
+  const lists: Tool[] = [
+    { label: "Bullet list", icon: List, shortcut: "Mod-Shift-8", active: !!state?.bulletList, onClick: run((c) => c.toggleBulletList()) },
+    { label: "Numbered list", icon: ListOrdered, shortcut: "Mod-Shift-7", active: !!state?.orderedList, onClick: run((c) => c.toggleOrderedList()) },
+  ];
+  const blocks: Tool[] = [
+    { label: "Quote", icon: Quote, shortcut: "Mod-Shift-B", active: !!state?.blockquote, onClick: run((c) => c.toggleBlockquote()) },
+    { label: "Code block", icon: SquareCode, shortcut: "Mod-Alt-C", active: !!state?.codeBlock, onClick: run((c) => c.toggleCodeBlock()) },
+    { label: "Divider", icon: Minus, onClick: run((c) => c.setHorizontalRule()) },
   ];
 
-  const buttonClass =
-    "rounded px-2.5 py-1 text-sm text-foreground/80 hover:bg-muted disabled:opacity-40 disabled:hover:bg-transparent aria-pressed:bg-primary aria-pressed:text-primary-foreground";
+  const buttons = (tools: Tool[]) =>
+    tools.map(({ label, icon: Icon, shortcut, active, disabled: toolDisabled, onClick }) => (
+      <button
+        key={label}
+        type="button"
+        aria-label={label}
+        aria-pressed={active}
+        title={shortcut ? `${label} (${formatShortcut(shortcut, mac)})` : label}
+        disabled={disabled || toolDisabled}
+        onClick={onClick}
+        className="grid size-8 place-items-center rounded-md text-foreground/80 outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-40 disabled:hover:bg-transparent aria-pressed:bg-primary/10 aria-pressed:text-primary"
+      >
+        <Icon aria-hidden className="size-4" />
+      </button>
+    ));
+
+  const selectClass =
+    "h-8 rounded-md bg-transparent px-1.5 text-sm text-foreground/80 outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-40 disabled:hover:bg-transparent";
+  const textStyle = Math.max(0, state?.textStyle ?? 0);
+
+  const groups: ReactNode[] = [
+    buttons(history),
+    <select
+      key="zoom"
+      aria-label="Zoom"
+      title="Zoom"
+      value={ZOOMS.indexOf(zoom)}
+      onChange={(e) => setZoom(ZOOMS[Number(e.target.value)])}
+      className={selectClass}
+    >
+      {ZOOMS.map((z, i) => (
+        <option key={i} value={i}>
+          {z === "fit" ? "Fit" : `${Math.round(z * 100)}%`}
+        </option>
+      ))}
+    </select>,
+    <select
+      key="style"
+      aria-label="Text style"
+      title="Text style"
+      value={textStyle}
+      disabled={disabled}
+      onChange={(e) => {
+        const { level } = TEXT_STYLES[Number(e.target.value)];
+        run((c) => (level === 0 ? c.setParagraph() : c.setHeading({ level })))();
+      }}
+      className={cn(selectClass, "w-32")}
+    >
+      {TEXT_STYLES.map((s, i) => (
+        <option key={s.label} value={i} title={`${s.label} (${formatShortcut(s.shortcut, mac)})`}>
+          {s.label}
+        </option>
+      ))}
+    </select>,
+    buttons(marks),
+    buttons(lists),
+    buttons(blocks),
+  ];
 
   return (
     <>
-      <div
-        role="toolbar"
-        aria-label="Formatting"
-        className="sticky top-0 z-10 mt-4 flex flex-wrap gap-1 border-y bg-background py-1.5"
-      >
-        {toggles.map((t) => (
-          <button
-            key={t.label}
-            type="button"
-            aria-label={t.label}
-            aria-pressed={!!t.active}
-            disabled={disabled}
-            onClick={t.onClick}
-            className={`${buttonClass} ${t.className ?? ""}`}
-          >
-            {t.text}
-          </button>
-        ))}
-        <button type="button" aria-label="Divider" disabled={disabled} onClick={run((c) => c.setHorizontalRule())} className={buttonClass}>
-          Divider
-        </button>
-        <span aria-hidden className="mx-1 w-px self-stretch bg-border" />
-        <button type="button" aria-label="Undo" disabled={disabled || !state?.canUndo} onClick={run((c) => c.undo())} className={buttonClass}>
-          Undo
-        </button>
-        <button type="button" aria-label="Redo" disabled={disabled || !state?.canRedo} onClick={run((c) => c.redo())} className={buttonClass}>
-          Redo
-        </button>
+      <div className={STICKY}>
+        {header}
+        <div role="toolbar" aria-label="Formatting" className="flex flex-wrap items-center gap-0.5 border-t px-3 py-1">
+          {groups.map((group, i) => (
+            <Fragment key={i}>
+              {i > 0 && <span aria-hidden className="mx-1 h-5 w-px bg-border" />}
+              {group}
+            </Fragment>
+          ))}
+        </div>
       </div>
+      {children}
 
-      <div className="mt-4 rounded-lg bg-muted p-2 sm:p-6">
+      <div className="flex-1 overflow-x-auto bg-muted px-4 py-6">
         <div
-          className="doc-pages relative mx-auto w-[min(816px,100%)] [container-type:inline-size]"
-          style={{ "--pages": pages } as CSSProperties}
+          className="doc-pages relative mx-auto [container-type:inline-size]"
+          style={{ "--pages": pages, width: zoom === "fit" ? `min(${PAGE_PX}px, 100%)` : `${PAGE_PX * zoom}px` } as CSSProperties}
         >
           {Array.from({ length: pages }, (_, i) => (
             <div
@@ -512,7 +648,11 @@ function DocBody({
               aria-hidden
               className="absolute inset-x-0 h-[calc(var(--u)*11)] bg-card shadow-sm ring-1 ring-foreground/10"
               style={{ top: `calc(${i} * (var(--u) * 11 + 16px))` }}
-            />
+            >
+              <span className="absolute right-(--u) bottom-[calc(var(--u)*0.4)] text-[length:calc(var(--u)*0.125)] text-muted-foreground tabular-nums">
+                {i + 1}
+              </span>
+            </div>
           ))}
           <EditorContent editor={editor} className="relative" />
         </div>
