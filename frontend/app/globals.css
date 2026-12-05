@@ -132,17 +132,20 @@
   }
 }
 
+/* cqw resolves where --u is used, against .doc-pages (the container), so one --u is 1in on a page. */
+.doc-pages {
+  --u: calc(100cqw / 8.5);
+}
+
+/* Pagination pushes are padding-top on textblocks; a textblock margin-bottom would break that math. */
 .tiptap {
-  min-height: 24rem;
-  padding: 0.5rem 0.25rem;
-  border-radius: 0.375rem;
+  box-sizing: border-box;
+  min-height: calc(var(--pages) * (var(--u) * 11 + 16px) - 16px);
+  padding: var(--u);
+  background: transparent;
   line-height: 1.65;
   color: var(--foreground);
   outline: none;
-}
-
-.tiptap:focus-visible {
-  box-shadow: 0 0 0 2px color-mix(in oklch, var(--ring) 50%, transparent);
 }
 
 .tiptap > * + * {
@@ -178,5 +181,5 @@
 }
 
 .tiptap li > p {
-  margin: 0.25em 0;
+  margin: 0.25em 0 0;
 }
