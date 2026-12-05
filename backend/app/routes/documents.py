@@ -3,8 +3,10 @@ from datetime import datetime
 from pathlib import PurePath
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, UploadFile
+from anyio import from_thread
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel, StringConstraints, field_serializer
+from sqlalchemy import delete
 from sqlmodel import Session, func, select
 
 from app.access import accessible_document, owned_document
@@ -14,6 +16,7 @@ from app.models import Document, DocumentShare, User, utcnow
 from app.schemas import Person, person_for, serialize_utc
 
 router = APIRouter(prefix="/documents")
+DOCUMENT_DELETED = 4404
 CurrentUser = Annotated[User, Depends(get_current_user)]
 Title = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200, pattern=r"^[^\x00]*$"),
@@ -120,8 +123,7 @@ def create_document(user: CurrentUser, session: DbSession, body: DocumentCreate 
     return document_out(session, document, share_count=0)
 
 
-@router.post("/import", status_code=201)
-def import_document(file: UploadFile, user: CurrentUser, session: DbSession) -> DocumentOut:
+def _upload_html(file: UploadFile) -> tuple[str, str]:
     # ponytail: python-multipart spools the whole body before this runs, so the cap protects the
     # converters and the database, not bandwidth. Add a Content-Length guard if abuse shows up.
     data = file.file.read(MAX_IMPORT_BYTES + 1)
@@ -129,17 +131,31 @@ def import_document(file: UploadFile, user: CurrentUser, session: DbSession) -> 
         raise HTTPException(413, "Files must be 2 MB or smaller.")
     filename = (file.filename or "").replace("\x00", "")
     try:
-        seed_html = file_to_html(filename, data)
+        return filename, file_to_html(filename, data)
     except UnsupportedFileType:
         raise HTTPException(415, "Only .txt, .md, and .docx files can be imported.")
     except UnreadableFile as error:
         raise HTTPException(422, str(error))
+
+
+@router.post("/import", status_code=201)
+def import_document(file: UploadFile, user: CurrentUser, session: DbSession) -> DocumentOut:
+    filename, seed_html = _upload_html(file)
     title = PurePath(filename).stem.strip()[:200] or "Imported document"
     document = Document(owner_id=user.id, title=title, content=None, seed_html=seed_html)
     session.add(document)
     session.commit()
     session.refresh(document)
     return document_out(session, document, share_count=0)
+
+
+class ConvertedFile(BaseModel):
+    html: str
+
+
+@router.post("/convert", dependencies=[Depends(get_current_user)])
+def convert_file(file: UploadFile) -> ConvertedFile:
+    return ConvertedFile(html=_upload_html(file)[1])
 
 
 @router.get("/{document_id}")
@@ -156,3 +172,13 @@ def rename_document(document_id: int, body: DocumentRename, user: CurrentUser, s
     session.commit()
     session.refresh(document)
     return document_out(session, document)
+
+
+@router.delete("/{document_id}", status_code=204)
+def delete_document(document_id: int, request: Request, user: CurrentUser, session: DbSession) -> Response:
+    document = owned_document(session, document_id, user, action="delete this document")
+    session.execute(delete(DocumentShare).where(DocumentShare.document_id == document.id))
+    session.delete(document)
+    session.commit()
+    from_thread.run(request.app.state.collab.kick, document_id, None, DOCUMENT_DELETED)
+    return Response(status_code=204)

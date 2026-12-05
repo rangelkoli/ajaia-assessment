@@ -193,3 +193,17 @@ def test_startup_adds_content_column_to_existing_database(tmp_path, settings):
         headers = auth(client, "alice@ajaia.test", settings.demo_password)
         doc_id = client.get("/documents", headers=headers).json()["owned"][0]["id"]
         assert client.get(f"/documents/{doc_id}", headers=headers).json()["content"] == EMPTY
+
+
+def test_owner_deletes_document_and_its_shares(client, alice, bob, carol):
+    doc = create(client, alice)
+    share_with_bob(client, doc, bob)
+    assert client.delete(f"/documents/{doc['id']}", headers=carol).status_code == 404
+    assert client.delete(f"/documents/{doc['id']}", headers=bob).status_code == 403
+
+    assert client.delete(f"/documents/{doc['id']}", headers=alice).status_code == 204
+    assert client.get(f"/documents/{doc['id']}", headers=alice).status_code == 404
+    assert doc["id"] not in [d["id"] for d in client.get("/documents", headers=bob).json()["shared"]]
+    with Session(client.app.state.engine) as session:
+        assert session.get(DocumentShare, (doc["id"], client.get("/me", headers=bob).json()["id"])) is None
+    assert client.delete(f"/documents/{doc['id']}", headers=alice).status_code == 404
