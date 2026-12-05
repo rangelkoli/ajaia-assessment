@@ -3,11 +3,12 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ChangeEvent, type ComponentProps } from "react";
-import { FileText, LogOut, Plus, Search, Upload, UserPlus, Users } from "lucide-react";
+import { FileText, LogOut, Plus, Search, Trash2, Upload, UserPlus, Users } from "lucide-react";
 import {
   MAX_IMPORT_BYTES,
   clearToken,
   createDocument,
+  deleteDocument,
   importDocument,
   listDocuments,
   type Document,
@@ -19,6 +20,14 @@ import { useMe } from "@/lib/useMe";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { ShareDialog } from "@/components/share-dialog";
 
@@ -135,6 +144,7 @@ function Documents() {
   const [actionError, setActionError] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
   const [shareTarget, setShareTarget] = useState<DocumentSummary | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<DocumentSummary | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -161,6 +171,14 @@ function Documents() {
         },
       };
     });
+  }
+
+  function removeDocument(docId: number) {
+    setState((current) =>
+      current.kind === "ready"
+        ? { ...current, list: { ...current.list, owned: current.list.owned.filter((doc) => doc.id !== docId) } }
+        : current,
+    );
   }
 
   async function openNew(kind: "create" | "import", action: () => Promise<Document>, fallback: string) {
@@ -231,7 +249,7 @@ function Documents() {
               {[0, 1, 2].map((i) => (
                 <li
                   key={i}
-                  className="grid grid-cols-[1fr_auto] items-center gap-4 px-4 py-3 sm:grid-cols-[1fr_10.5rem_6.5rem_5rem]"
+                  className="grid grid-cols-[1fr_auto] items-center gap-4 px-4 py-3 sm:grid-cols-[1fr_10.5rem_6.5rem_7rem]"
                 >
                   <div className="flex items-center gap-3">
                     <span className="size-8 shrink-0 rounded-md bg-muted" />
@@ -251,17 +269,88 @@ function Documents() {
           <AlertDescription>{state.message}</AlertDescription>
         </Alert>
       )}
-      {state.kind === "ready" && <DocumentTable list={state.list} onShare={setShareTarget} />}
+      {state.kind === "ready" && <DocumentTable list={state.list} onShare={setShareTarget} onDelete={setDeleteTarget} />}
       <ShareDialog
         doc={shareTarget}
         onOpenChange={(open) => !open && setShareTarget(null)}
         onShareCountChange={updateShareCount}
       />
+      <DeleteDialog doc={deleteTarget} onClose={() => setDeleteTarget(null)} onDeleted={removeDocument} />
     </>
   );
 }
 
-function DocumentTable({ list, onShare }: { list: DocumentList; onShare: (doc: DocumentSummary) => void }) {
+function DeleteDialog({
+  doc,
+  onClose,
+  onDeleted,
+}: {
+  doc: DocumentSummary | null;
+  onClose: () => void;
+  onDeleted: (docId: number) => void;
+}) {
+  const [deleting, setDeleting] = useState(false);
+  const [error, setError] = useState("");
+  const [shown, setShown] = useState(doc);
+  if (doc && doc !== shown) {
+    setShown(doc);
+    setError("");
+  }
+  const sharedWith = shown?.share_count ?? 0;
+
+  async function confirm() {
+    if (!doc) return;
+    setDeleting(true);
+    setError("");
+    try {
+      await deleteDocument(doc.id);
+      onDeleted(doc.id);
+      onClose();
+    } catch (err) {
+      setError(errorMessage(err, "Could not delete the document."));
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  return (
+    <Dialog open={doc !== null} onOpenChange={(open) => !open && !deleting && onClose()}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle className="break-words">Delete “{shown?.title}”?</DialogTitle>
+          <DialogDescription>
+            {sharedWith > 0 &&
+              `The ${sharedWith === 1 ? "person" : `${sharedWith} people`} it's shared with will lose access too. `}
+            This can&apos;t be undone.
+          </DialogDescription>
+        </DialogHeader>
+        {error && (
+          <Alert variant="destructive">
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        )}
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose} disabled={deleting}>
+            Cancel
+          </Button>
+          <Button variant="destructive" onClick={confirm} disabled={deleting}>
+            {deleting ? "Deleting…" : "Delete"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function DocumentTable({
+  list,
+  onShare,
+  onDelete,
+}: {
+  list: DocumentList;
+  onShare: (doc: DocumentSummary) => void;
+  onDelete: (doc: DocumentSummary) => void;
+}) {
   const [view, setView] = useState<View>("all");
   const [query, setQuery] = useState("");
 
@@ -381,7 +470,7 @@ function DocumentTable({ list, onShare }: { list: DocumentList; onShare: (doc: D
                   </time>
                 </Link>
                 {doc.access === "owner" ? (
-                  <div className="flex shrink-0 justify-end sm:w-20">
+                  <div className="flex shrink-0 justify-end gap-1 sm:w-28">
                     <Button
                       type="button"
                       variant="ghost"
@@ -392,9 +481,20 @@ function DocumentTable({ list, onShare }: { list: DocumentList; onShare: (doc: D
                       <UserPlus className="size-3.5" />
                       <span className="hidden sm:inline">Share</span>
                     </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      onClick={() => onDelete(doc)}
+                      aria-label={`Delete ${doc.title}`}
+                      title="Delete"
+                      className="text-muted-foreground hover:text-destructive"
+                    >
+                      <Trash2 className="size-3.5" />
+                    </Button>
                   </div>
                 ) : (
-                  <div className="hidden sm:block sm:w-20" />
+                  <div className="hidden sm:block sm:w-28" />
                 )}
               </li>
             ))}
@@ -408,7 +508,7 @@ function DocumentTable({ list, onShare }: { list: DocumentList; onShare: (doc: D
 function Table({ children, ...props }: ComponentProps<"div">) {
   return (
     <div className="overflow-hidden rounded-lg border" {...props}>
-      <div className="hidden grid-cols-[1fr_10.5rem_6.5rem_5rem] gap-4 border-b bg-muted/40 px-4 py-2 text-xs font-medium text-muted-foreground sm:grid">
+      <div className="hidden grid-cols-[1fr_10.5rem_6.5rem_7rem] gap-4 border-b bg-muted/40 px-4 py-2 text-xs font-medium text-muted-foreground sm:grid">
         <span>Name</span>
         <span>Access</span>
         <span className="text-right">Last edited</span>

@@ -3,8 +3,10 @@ from datetime import datetime
 from pathlib import PurePath
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, UploadFile
+from anyio import from_thread
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel, StringConstraints, field_serializer
+from sqlalchemy import delete
 from sqlmodel import Session, func, select
 
 from app.access import accessible_document, owned_document
@@ -14,6 +16,7 @@ from app.models import Document, DocumentShare, User, utcnow
 from app.schemas import Person, person_for, serialize_utc
 
 router = APIRouter(prefix="/documents")
+DOCUMENT_DELETED = 4404
 CurrentUser = Annotated[User, Depends(get_current_user)]
 Title = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200, pattern=r"^[^\x00]*$"),
@@ -169,3 +172,13 @@ def rename_document(document_id: int, body: DocumentRename, user: CurrentUser, s
     session.commit()
     session.refresh(document)
     return document_out(session, document)
+
+
+@router.delete("/{document_id}", status_code=204)
+def delete_document(document_id: int, request: Request, user: CurrentUser, session: DbSession) -> Response:
+    document = owned_document(session, document_id, user, action="delete this document")
+    session.execute(delete(DocumentShare).where(DocumentShare.document_id == document.id))
+    session.delete(document)
+    session.commit()
+    from_thread.run(request.app.state.collab.kick, document_id, None, DOCUMENT_DELETED)
+    return Response(status_code=204)

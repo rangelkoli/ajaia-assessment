@@ -218,3 +218,22 @@ def test_newcomer_receives_current_awareness(client, alice, bob):
         assert awaited_state(alice_ws, alice_doc, alice_doc.client_id) is not None
         with collab(client, doc_id, bob) as bob_ws:
             assert awaited_state(bob_ws, bob_doc, alice_doc.client_id) == {"user": identity(client, alice)}
+
+
+def test_deleting_document_closes_every_socket_with_4404(client, alice, bob):
+    doc_id = create_doc(client, alice)
+    share(client, doc_id, alice, "bob@ajaia.test")
+
+    with collab(client, doc_id, alice) as alice_ws, collab(client, doc_id, bob) as bob_ws:
+        alice_doc, bob_doc = Doc(), Doc()
+        sync(alice_ws, alice_doc)
+        sync(bob_ws, bob_doc)
+        write(alice_ws, alice_doc, "unsaved")
+        assert client.delete(f"/documents/{doc_id}", headers=alice).status_code == 204
+        for ws, ydoc in ((alice_ws, alice_doc), (bob_ws, bob_doc)):
+            with pytest.raises(WebSocketDisconnect) as closed:
+                while True:
+                    receive_one(ws, ydoc)
+            assert closed.value.code == 4404
+
+    assert_closed(client, f"/ws/collab/{doc_id}", ["ajaia.collab", alice["Authorization"].removeprefix("Bearer ")], 4403)

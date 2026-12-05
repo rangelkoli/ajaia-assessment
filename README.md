@@ -38,6 +38,8 @@ Everyone with access to a document edits the same copy at the same time. Each pe
 
 The server saves the shared document about every 2 seconds while people edit, and again when the last person leaves. When the owner removes someone's access, that person's editor turns read-only at once and shows that access was removed.
 
+The owner can delete a document from the trash icon on its dashboard row, after confirming. Deleting removes it for everyone it was shared with. Anyone who has it open sees "This document was deleted." and their editor turns read-only. Deletion can't be undone.
+
 The live connection is a WebSocket at `/ws/collab/{id}` on the backend. Set `NEXT_PUBLIC_WS_URL` in `frontend/.env.local` to the backend's WebSocket base, for example `ws://localhost:8000/ws`. Open documents are kept in the memory of one backend process, so run a single backend instance.
 
 ## Presence
