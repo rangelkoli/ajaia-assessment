@@ -29,3 +29,11 @@ Use "Import file" on the dashboard to turn a `.txt`, `.md`, or `.docx` file of u
 Imports keep headings 1 to 3, bold, italic, underline, strikethrough, lists, block quotes, code, and horizontal rules. Images, links, tables, and other formatting are dropped. Text inside them is kept where possible.
 
 Other file types are rejected, as are files over 2 MB and files that are empty or can't be read. Text files must be UTF-8.
+
+## Live editing
+
+Everyone with access to a document edits the same copy at the same time. Each person's changes appear for the others as they type, and each collaborator's cursor shows with their name and color. The status next to the title reads "Live" while the editor is connected and "Offline, reconnecting…" when the connection drops. Edits made offline sync when it comes back.
+
+The server saves the shared document about every 2 seconds while people edit, and again when the last person leaves. When the owner removes someone's access, that person's editor turns read-only at once and shows that access was removed.
+
+The live connection is a WebSocket at `/ws/collab/{id}` on the backend. Set `NEXT_PUBLIC_WS_URL` in `frontend/.env.local` to the backend's WebSocket base, for example `ws://localhost:8000/ws`. Open documents are kept in the memory of one backend process, so run a single backend instance.
