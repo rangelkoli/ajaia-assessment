@@ -166,7 +166,14 @@
   margin-top: 1em;
 }
 
-.tiptap :is(h1, h2):first-child {
+.tiptap h3 {
+  font-size: 1.125rem;
+  line-height: 1.4;
+  font-weight: 600;
+  margin-top: 0.75em;
+}
+
+.tiptap :is(h1, h2, h3):first-child {
   margin-top: 0;
 }
 
@@ -182,4 +189,63 @@
 
 .tiptap li > p {
   margin: 0.25em 0 0;
+}
+
+.tiptap blockquote {
+  border-left: 3px solid var(--border);
+  padding-left: 1rem;
+  color: var(--muted-foreground);
+}
+
+.tiptap :not(pre) > code {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 0.875em;
+  padding: 0.1em 0.3em;
+  border-radius: 0.25rem;
+  background: var(--muted);
+}
+
+/* The code block is a textblock, so pagination owns its padding-top; the visible box lives on the inner code. */
+.tiptap pre > code {
+  display: block;
+  padding: 0.75em 1rem;
+  border-radius: 0.375rem;
+  background: var(--muted);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 0.875em;
+  white-space: pre-wrap;
+}
+
+.tiptap hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+
+.tiptap hr.ProseMirror-selectednode {
+  border-top-color: var(--ring);
+}
+
+/* Collaborator carets; CollaborationCaret sets each user's color inline. */
+.collaboration-carets__caret {
+  position: relative;
+  margin: 0 -1px;
+  border-left: 1px solid;
+  border-right: 1px solid;
+  pointer-events: none;
+  word-break: normal;
+}
+
+.collaboration-carets__label {
+  position: absolute;
+  bottom: 100%;
+  left: -1px;
+  padding: 1px 6px;
+  border-radius: calc(var(--radius) * 0.6) calc(var(--radius) * 0.6) calc(var(--radius) * 0.6) 0;
+  color: white;
+  font-size: 0.6875rem;
+  font-style: normal;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+  user-select: none;
 }

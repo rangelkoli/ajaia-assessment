@@ -4,7 +4,7 @@ from pathlib import PurePath
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile
-from pydantic import BaseModel, StringConstraints, field_serializer, field_validator
+from pydantic import BaseModel, StringConstraints, field_serializer
 from sqlmodel import Session, func, select
 
 from app.access import accessible_document, owned_document
@@ -30,17 +30,6 @@ class DocumentCreate(BaseModel):
 
 class DocumentRename(BaseModel):
     title: Title
-
-
-class DocumentContent(BaseModel):
-    content: dict[str, Any]
-
-    @field_validator("content")
-    @classmethod
-    def validate_content(cls, value: dict[str, Any]) -> dict[str, Any]:
-        if value.get("type") != "doc":
-            raise ValueError('content.type must be "doc"')
-        return value
 
 
 class DocumentSummary(BaseModel):
@@ -162,18 +151,6 @@ def get_document(document_id: int, user: CurrentUser, session: DbSession) -> Doc
 def rename_document(document_id: int, body: DocumentRename, user: CurrentUser, session: DbSession) -> DocumentOut:
     document = owned_document(session, document_id, user, action="rename this document")
     document.title = body.title
-    document.updated_at = utcnow()
-    session.add(document)
-    session.commit()
-    session.refresh(document)
-    return document_out(session, document)
-
-
-@router.put("/{document_id}/content")
-def save_content(document_id: int, body: DocumentContent, user: CurrentUser, session: DbSession) -> DocumentOut:
-    document = accessible_document(session, document_id, user)
-    document.content = body.content
-    document.seed_html = None
     document.updated_at = utcnow()
     session.add(document)
     session.commit()

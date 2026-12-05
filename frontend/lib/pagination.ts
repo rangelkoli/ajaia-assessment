@@ -1,3 +1,4 @@
+import { isChangeOrigin } from "@tiptap/extension-collaboration";
 import { Extension, type Editor } from "@tiptap/react";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
@@ -31,7 +32,7 @@ function layout(units: Unit[], inch: number) {
   return { pushes, pages: Math.max(1, Math.floor((bottom - 0.5) / period) + 1) };
 }
 
-function measure(view: EditorView) {
+function measure(view: EditorView, scroll: boolean) {
   const box = view.dom.getBoundingClientRect();
   if (box.width === 0) return;
   const inch = box.width / 8.5;
@@ -73,16 +74,22 @@ function measure(view: EditorView) {
     }),
   );
   const tr = view.state.tr.setMeta(key, { pushes, pages: next.pages }).setMeta("addToHistory", false);
-  view.dispatch(view.hasFocus() ? tr.scrollIntoView() : tr);
+  view.dispatch(scroll && view.hasFocus() ? tr.scrollIntoView() : tr);
 }
 
 export const Pagination = Extension.create({
   name: "pagination",
 
   addProseMirrorPlugins() {
+    // A collaborator's edit can move page breaks; that must not pull this reader back to their caret.
+    let remoteEdit = false;
     return [
       new Plugin<PaginationState>({
         key,
+        appendTransaction: (trs) => {
+          for (const tr of trs) if (tr.docChanged) remoteEdit = isChangeOrigin(tr);
+          return null;
+        },
         state: {
           init: () => ({ pushes: DecorationSet.empty, pages: 1 }),
           apply: (tr, value) => {
@@ -102,7 +109,8 @@ export const Pagination = Extension.create({
             // A microtask runs after this dispatch settles but before paint, so a push never flashes.
             queueMicrotask(() => {
               pending = false;
-              if (!view.isDestroyed) measure(view);
+              if (!view.isDestroyed) measure(view, !remoteEdit);
+              remoteEdit = false;
             });
           };
           const observer = new ResizeObserver(schedule);

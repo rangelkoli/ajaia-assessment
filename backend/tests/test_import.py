@@ -57,13 +57,6 @@ def test_import_owned_by_uploader(client, alice, bob):
     assert client.get(f"/documents/{r.json()['id']}", headers=alice).status_code == 404
 
 
-def test_first_save_clears_seed(client, alice):
-    r = upload(client, alice, "a.md", b"# A")
-    doc_id = r.json()["id"]
-    body = {"content": {"type": "doc", "content": [{"type": "paragraph"}]}}
-    assert client.put(f"/documents/{doc_id}/content", json=body, headers=alice).json()["seed_html"] is None
-
-
 @pytest.mark.parametrize("name,data,code", [
     ("a.pdf", b"%PDF", 415),
     ("noext", b"hello", 415),

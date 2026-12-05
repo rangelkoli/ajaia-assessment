@@ -4,14 +4,10 @@ from datetime import datetime
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event
+from starlette.websockets import WebSocketDisconnect
 
 from app.main import create_app
-from tests.conftest import auth
-
-CONTENT = {
-    "type": "doc",
-    "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Shared note"}]}],
-}
+from tests.conftest import auth, collab, read_text, write_text
 
 
 def create_doc(client, headers, title="Sharing test"):
@@ -71,11 +67,7 @@ def test_share_lifecycle(client, alice, bob, carol):
     assert loaded.json()["owner"] == alice_me
     assert loaded.json()["share_count"] == 2
 
-    saved = client.put(f"/documents/{doc_id}/content", json={"content": CONTENT}, headers=carol)
-    assert saved.status_code == 200
-    assert saved.json()["content"] == CONTENT
-    assert saved.json()["owner"] == alice_me
-    assert saved.json()["share_count"] == 2
+    assert "Shared note" in write_text(client, doc_id, carol, "Shared note")
 
     assert client.patch(f"/documents/{doc_id}", json={"title": "Carol title"}, headers=carol).status_code == 403
 
@@ -84,7 +76,9 @@ def test_share_lifecycle(client, alice, bob, carol):
     assert revoked.content == b""
 
     assert client.get(f"/documents/{doc_id}", headers=carol).status_code == 404
-    assert client.put(f"/documents/{doc_id}/content", json={"content": CONTENT}, headers=carol).status_code == 404
+    with collab(client, doc_id, carol) as ws, pytest.raises(WebSocketDisconnect) as rejected:
+        ws.receive_bytes()
+    assert rejected.value.code == 4403
     assert client.get("/documents", headers=carol).json()["shared"] == []
 
     assert client.get("/documents", headers=alice).json()["owned"][0]["share_count"] == 1
@@ -238,8 +232,7 @@ def test_shares_persist_across_restarts(tmp_path, settings):
         assert carol_shared[0]["owner"] == alice_me
         assert carol_shared[0]["share_count"] == 1
 
-        saved = second.put(f"/documents/{doc['id']}/content", json={"content": CONTENT}, headers=carol_headers)
-        assert saved.status_code == 200
+        written = write_text(second, doc["id"], carol_headers, "Shared note")
         assert second.delete(f"/documents/{doc['id']}/shares/{carol_me['id']}", headers=alice_headers).status_code == 204
 
     with TestClient(create_app(file_settings)) as third:
@@ -251,4 +244,4 @@ def test_shares_persist_across_restarts(tmp_path, settings):
         assert third.get(f"/documents/{doc['id']}/shares", headers=alice_headers).json() == []
         loaded = third.get(f"/documents/{doc['id']}", headers=alice_headers).json()
         assert loaded["share_count"] == 0
-        assert loaded["content"] == CONTENT
+        assert read_text(third, doc["id"], alice_headers) == written
