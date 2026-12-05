@@ -30,6 +30,8 @@ Imports keep headings 1 to 3, bold, italic, underline, strikethrough, lists, blo
 
 Other file types are rejected, as are files over 2 MB and files that are empty or can't be read. Text files must be UTF-8.
 
+Inside a document, "Insert from file" in the toolbar inserts a `.txt`, `.md`, or `.docx` file at the cursor instead of creating a new document. The same file types, size limit, and formatting rules apply. The inserted content goes through the editor like typing does, so collaborators see it live.
+
 ## Live editing
 
 Everyone with access to a document edits the same copy at the same time. Each person's changes appear for the others as they type, and each collaborator's cursor shows with their name and color. The status next to the title reads "Live" while the editor is connected and "Offline, reconnecting…" when the connection drops. Edits made offline sync when it comes back.

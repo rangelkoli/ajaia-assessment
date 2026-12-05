@@ -214,6 +214,16 @@ export async function importDocument(file: File): Promise<Document> {
   return parseDocument(await api("/documents/import", { method: "POST", body }));
 }
 
+export async function convertFile(file: File): Promise<string> {
+  const body = new FormData();
+  body.append("file", file);
+  const payload = await api("/documents/convert", { method: "POST", body });
+  if (!payload || typeof payload !== "object" || !("html" in payload) || typeof payload.html !== "string") {
+    throw unexpectedResponse();
+  }
+  return payload.html;
+}
+
 export async function listShares(id: number, signal?: AbortSignal): Promise<ShareRecipient[]> {
   const payload = await api(`/documents/${id}/shares`, { signal });
   if (!Array.isArray(payload)) throw unexpectedResponse();
