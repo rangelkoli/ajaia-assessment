@@ -167,12 +167,12 @@ class CollabHub:
             with anyio.CancelScope(shield=True):
                 await self._leave(document_id, room, channel)
 
-    async def kick(self, document_id: int, user_id: int) -> None:
+    async def kick(self, document_id: int, user_id: int | None = None, code: int = 4403) -> None:
         room = self._rooms.get(document_id)
         if room is None:
             return
-        for channel in [c for c in room.channels if c.user_id == user_id]:
-            await channel.close(4403)
+        for channel in [c for c in room.channels if user_id is None or c.user_id == user_id]:
+            await channel.close(code)
             channel.forget()
 
     async def close(self) -> None:

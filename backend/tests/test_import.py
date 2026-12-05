@@ -72,3 +72,28 @@ def test_rejections(client, alice, name, data, code):
 
 def test_import_requires_auth(client):
     assert client.post("/documents/import", files={"file": ("a.txt", b"x")}).status_code == 401
+
+
+def convert(client, h, name, data):
+    return client.post("/documents/convert", files={"file": (name, data)}, headers=h)
+
+
+def test_convert_md_creates_nothing(client, alice):
+    before = client.get("/documents", headers=alice).json()
+    r = convert(client, alice, "x.md", b"# Title\n\n- one")
+    assert r.status_code == 200
+    assert "<h1>Title</h1>" in r.json()["html"] and "<li>one</li>" in r.json()["html"]
+    assert client.get("/documents", headers=alice).json() == before
+
+
+@pytest.mark.parametrize("name,data,code", [
+    ("a.pdf", b"%PDF", 415),
+    ("big.txt", b"x" * (2 * 1024 * 1024 + 1), 413),
+    ("empty.txt", b"", 422),
+])
+def test_convert_rejections(client, alice, name, data, code):
+    assert convert(client, alice, name, data).status_code == code
+
+
+def test_convert_requires_auth(client):
+    assert client.post("/documents/convert", files={"file": ("a.txt", b"x")}).status_code == 401
