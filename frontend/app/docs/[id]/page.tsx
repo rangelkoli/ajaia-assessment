@@ -2,7 +2,7 @@
 
 import { EditorContent, getSchema, useEditor, useEditorState, type ChainedCommands } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
-import Collaboration from "@tiptap/extension-collaboration";
+import Collaboration, { isChangeOrigin } from "@tiptap/extension-collaboration";
 import CollaborationCaret from "@tiptap/extension-collaboration-caret";
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -35,10 +35,12 @@ import { ApiError, expireSession, getDocument, getToken, renameDocument, type Ac
 import { openCollab, seed, type Collab } from "@/lib/collab";
 import { initials, shareCountLabel } from "@/lib/format";
 import { Pagination, pageCount } from "@/lib/pagination";
+import { usePresence, type Viewer } from "@/lib/presence";
 import { useMe } from "@/lib/useMe";
 import { cn } from "@/lib/utils";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { PresenceAvatars } from "@/components/presence-avatars";
 import { ShareDialog } from "@/components/share-dialog";
 
 type LoadState =
@@ -230,6 +232,7 @@ function DocEditor({
   const shareCount = doc.share_count;
   const { canEdit, atRisk } = CONNECTION[connection];
   const unsynced = collab !== null && atRisk;
+  const presence = usePresence(collab?.provider.awareness ?? null, account.id);
   // An idle rename flushes on leave; only an in-flight or failed one can be lost.
   const leaveLoses = unsynced || (titleDirty && phase.kind !== "idle");
   const status: Status =
@@ -263,6 +266,8 @@ function DocEditor({
     });
     next.provider.on("status", ({ status }) => {
       if (status === "disconnected") setConnection("offline");
+      // The server dropped this client's awareness when the old socket closed; a newer clock lets the re-announce win.
+      if (status === "connected") next.provider.awareness.setLocalState(next.provider.awareness.getLocalState());
     });
     next.provider.on("closed", ({ code }) => {
       if (code === AUTH_EXPIRED) {
@@ -361,7 +366,10 @@ function DocEditor({
       </Link>
       <input
         value={title}
-        onChange={(e) => setTitleDraft(e.target.value)}
+        onChange={(e) => {
+          setTitleDraft(e.target.value);
+          presence.announceEditing();
+        }}
         readOnly={!isOwner}
         title={isOwner ? undefined : "Only the owner can rename this document"}
         aria-label="Document title"
@@ -383,6 +391,7 @@ function DocEditor({
         <span className={cn("truncate", phase.kind !== "error" && "hidden sm:inline")}>{status.label}</span>
       </span>
       <div className="ml-auto flex shrink-0 items-center gap-3">
+        <PresenceAvatars viewers={presence.viewers} editing={presence.editing} />
         {isOwner ? (
           <>
             <span className="hidden text-xs text-muted-foreground sm:inline">{shareCountLabel(shareCount)}</span>
@@ -448,9 +457,10 @@ function DocEditor({
         <DocBody
           collab={collab}
           header={header}
-          user={{ name: account.name, color: account.color }}
+          user={{ id: account.id, name: account.name, color: account.color }}
           editable={canEdit && !unreadable}
           onContentError={() => setUnreadable(true)}
+          onLocalEdit={presence.announceEditing}
         >
           {alerts}
         </DocBody>
@@ -479,13 +489,15 @@ function DocBody({
   user,
   editable,
   onContentError,
+  onLocalEdit,
 }: {
   collab: Collab;
   header: ReactNode;
   children: ReactNode;
-  user: { name: string; color: string };
+  user: Viewer;
   editable: boolean;
   onContentError: () => void;
+  onLocalEdit: () => void;
 }) {
   const [zoom, setZoom] = useState<Zoom>("fit");
   const editor = useEditor(
@@ -498,6 +510,9 @@ function DocBody({
       immediatelyRender: false,
       enableContentCheck: true,
       onContentError,
+      onUpdate: ({ transaction }) => {
+        if (!isChangeOrigin(transaction)) onLocalEdit();
+      },
       editable,
       editorProps: {
         attributes: { "aria-label": "Document body" },

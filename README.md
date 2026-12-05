@@ -37,3 +37,7 @@ Everyone with access to a document edits the same copy at the same time. Each pe
 The server saves the shared document about every 2 seconds while people edit, and again when the last person leaves. When the owner removes someone's access, that person's editor turns read-only at once and shows that access was removed.
 
 The live connection is a WebSocket at `/ws/collab/{id}` on the backend. Set `NEXT_PUBLIC_WS_URL` in `frontend/.env.local` to the backend's WebSocket base, for example `ws://localhost:8000/ws`. Open documents are kept in the memory of one backend process, so run a single backend instance.
+
+## Presence
+
+A row of avatars above the title shows who else has the document open, and a pulsing ring marks anyone who typed in the last few seconds. Both come from the live editing connection. Someone who leaves or loses access disappears for the others right away.
