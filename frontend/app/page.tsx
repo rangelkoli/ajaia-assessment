@@ -1,19 +1,17 @@
 "use client";
 
-import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { clearToken } from "@/lib/api";
 import { useMe } from "@/lib/useMe";
 
 export default function Home() {
-  const router = useRouter();
   const state = useMe();
   const [logoutError, setLogoutError] = useState("");
 
   function logout() {
     try {
       clearToken();
-      router.replace("/login");
+      window.location.replace("/login");
     } catch {
       setLogoutError("Could not clear your session. Allow browser storage and try again.");
     }

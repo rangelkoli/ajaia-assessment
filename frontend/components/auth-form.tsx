@@ -1,12 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent } from "react";
 import { api, saveSession } from "@/lib/api";
 
 export function AuthForm({ mode }: { mode: "login" | "signup" }) {
-  const router = useRouter();
+  const id = useId();
+  const headingId = `${id}-heading`;
+  const passwordId = `${id}-password`;
+  const hintId = `${id}-hint`;
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -20,7 +22,8 @@ export function AuthForm({ mode }: { mode: "login" | "signup" }) {
 
     setError("");
     setPending(true);
-    const data = new FormData(event.currentTarget);
+    const form = event.currentTarget;
+    const data = new FormData(form);
     const credentials = { email: data.get("email"), password: data.get("password") };
 
     try {
@@ -29,7 +32,8 @@ export function AuthForm({ mode }: { mode: "login" | "signup" }) {
         json: isSignup ? { ...credentials, name: data.get("name") } : credentials,
       });
       saveSession(session);
-      router.replace("/");
+      form.reset();
+      window.location.replace("/");
     } catch (error) {
       setError(error instanceof Error ? error.message : "Something went wrong. Try again.");
       setPending(false);
@@ -38,9 +42,9 @@ export function AuthForm({ mode }: { mode: "login" | "signup" }) {
 
   return (
     <main className="auth-shell">
-      <section className="auth-column" aria-labelledby="auth-heading">
+      <section className="auth-column" aria-labelledby={headingId}>
         <p className="auth-brand">Ajaia Docs</p>
-        <h1 id="auth-heading">{title}</h1>
+        <h1 id={headingId}>{title}</h1>
         <form method="post" onSubmit={submit} className="auth-form" aria-busy={pending}>
           {isSignup && (
             <label className="auth-field">
@@ -53,28 +57,28 @@ export function AuthForm({ mode }: { mode: "login" | "signup" }) {
             <input name="email" type="email" autoComplete="username" maxLength={254} required />
           </label>
           <div className="auth-field">
-            <label htmlFor="password">Password</label>
+            <label htmlFor={passwordId}>Password</label>
             <div className="auth-password">
               <input
-                id="password"
+                id={passwordId}
                 name="password"
                 type={showPassword ? "text" : "password"}
                 autoComplete={isSignup ? "new-password" : "current-password"}
                 minLength={isSignup ? 8 : undefined}
                 maxLength={128}
-                aria-describedby={isSignup ? "password-hint" : undefined}
+                aria-describedby={isSignup ? hintId : undefined}
                 required
               />
               <button
                 type="button"
-                aria-controls="password"
+                aria-controls={passwordId}
                 aria-label={showPassword ? "Hide password" : "Show password"}
                 onClick={() => setShowPassword(!showPassword)}
               >
                 {showPassword ? "Hide" : "Show"}
               </button>
             </div>
-            {isSignup && <p id="password-hint" className="auth-muted">Use at least 8 characters.</p>}
+            {isSignup && <p id={hintId} className="auth-muted">Use at least 8 characters.</p>}
           </div>
           {error && <p className="auth-error" role="alert">{error}</p>}
           <button className="auth-primary" disabled={pending}>
