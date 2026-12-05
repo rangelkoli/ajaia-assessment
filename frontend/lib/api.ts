@@ -11,9 +11,16 @@ export type Account = {
   color: string;
 };
 
-export type DocumentSummary = { id: number; title: string; updated_at: string };
+export type DocumentSummary = {
+  id: number;
+  title: string;
+  owner: Account;
+  share_count: number;
+  updated_at: string;
+};
 export type DocumentList = { owned: DocumentSummary[]; shared: DocumentSummary[] };
-export type Document = DocumentSummary & { owner_id: number; content: JSONContent; seed_html: string | null };
+export type Document = DocumentSummary & { content: JSONContent; seed_html: string | null };
+export type ShareRecipient = { user: Account; shared_at: string };
 
 export class ApiError extends Error {
   constructor(public readonly status: number, message: string) {
@@ -116,29 +123,61 @@ function unexpectedResponse(): Error {
   return new Error("Ajaia Docs returned an unexpected response. Try again.");
 }
 
+function isDocContent(value: unknown): value is JSONContent {
+  if (!value || typeof value !== "object" || Array.isArray(value) || !("type" in value) || value.type !== "doc") {
+    return false;
+  }
+  if ("content" in value && value.content !== undefined && !Array.isArray(value.content)) {
+    return false;
+  }
+  return true;
+}
+
 function parseSummary(item: unknown): DocumentSummary {
   if (
     item && typeof item === "object" &&
     "id" in item && typeof item.id === "number" &&
     "title" in item && typeof item.title === "string" &&
+    "owner" in item &&
+    "share_count" in item && typeof item.share_count === "number" &&
+    Number.isInteger(item.share_count) && item.share_count >= 0 &&
     "updated_at" in item && typeof item.updated_at === "string"
   ) {
-    return { id: item.id, title: item.title, updated_at: item.updated_at };
+    return {
+      id: item.id,
+      title: item.title,
+      owner: parseAccount(item.owner),
+      share_count: item.share_count,
+      updated_at: item.updated_at,
+    };
   }
   throw unexpectedResponse();
 }
 
 function parseDocument(payload: unknown): Document {
   const summary = parseSummary(payload);
-  const { owner_id, content, seed_html } = payload as { owner_id?: unknown; content?: unknown; seed_html?: unknown };
   if (
-    typeof owner_id !== "number" ||
-    !content || typeof content !== "object" || !("type" in content) || content.type !== "doc" ||
-    (seed_html !== null && typeof seed_html !== "string")
+    !payload || typeof payload !== "object" ||
+    !("content" in payload) || !isDocContent(payload.content) ||
+    !("seed_html" in payload) || (payload.seed_html !== null && typeof payload.seed_html !== "string")
   ) {
     throw unexpectedResponse();
   }
-  return { ...summary, owner_id, content: content as JSONContent, seed_html };
+  return { ...summary, content: payload.content, seed_html: payload.seed_html };
+}
+
+function parseShareRecipient(item: unknown): ShareRecipient {
+  if (
+    item && typeof item === "object" &&
+    "user" in item &&
+    "shared_at" in item && typeof item.shared_at === "string"
+  ) {
+    return {
+      user: parseAccount(item.user),
+      shared_at: item.shared_at,
+    };
+  }
+  throw unexpectedResponse();
 }
 
 export async function listDocuments(): Promise<DocumentList> {
@@ -173,4 +212,18 @@ export async function importDocument(file: File): Promise<Document> {
   const body = new FormData();
   body.append("file", file);
   return parseDocument(await api("/documents/import", { method: "POST", body }));
+}
+
+export async function listShares(id: number, signal?: AbortSignal): Promise<ShareRecipient[]> {
+  const payload = await api(`/documents/${id}/shares`, { signal });
+  if (!Array.isArray(payload)) throw unexpectedResponse();
+  return payload.map(parseShareRecipient);
+}
+
+export async function addShare(id: number, email: string): Promise<ShareRecipient> {
+  return parseShareRecipient(await api(`/documents/${id}/shares`, { method: "POST", json: { email } }));
+}
+
+export async function removeShare(id: number, userId: number): Promise<void> {
+  await api(`/documents/${id}/shares/${userId}`, { method: "DELETE" });
 }

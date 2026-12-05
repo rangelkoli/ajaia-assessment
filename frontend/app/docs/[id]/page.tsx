@@ -11,11 +11,15 @@ import StarterKit from "@tiptap/starter-kit";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useEffectEvent, useRef, useState, type CSSProperties, type RefObject } from "react";
+import { Users } from "lucide-react";
 import { ApiError, getDocument, getToken, renameDocument, saveContent, type Document } from "@/lib/api";
+import { initials, shareCountLabel } from "@/lib/format";
 import { Pagination, pageCount } from "@/lib/pagination";
 import { useMe } from "@/lib/useMe";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ShareDialog } from "@/components/share-dialog";
 
 type LoadState =
   | { kind: "loading" }
@@ -23,7 +27,10 @@ type LoadState =
   | { kind: "not-found" }
   | { kind: "error"; message: string };
 
-type SavePhase = { kind: "idle" } | { kind: "saving" } | { kind: "error"; message: string };
+type SavePhase =
+  | { kind: "idle" }
+  | { kind: "saving" }
+  | { kind: "error"; message: string; retryable: boolean };
 
 const AUTOSAVE_DELAY_MS = 800;
 const AUTOSAVE_RETRY_MS = 5000;
@@ -109,19 +116,42 @@ function DocLoader({ accountId, dirtyRef }: { accountId: number; dirtyRef: RefOb
         </Alert>
       )}
       {load.kind === "ready" && (
-        <DocEditor key={load.doc.id} doc={load.doc} canRename={load.doc.owner_id === accountId} dirtyRef={dirtyRef} />
+        <DocEditor
+          key={load.doc.id}
+          doc={load.doc}
+          isOwner={load.doc.owner.id === accountId}
+          dirtyRef={dirtyRef}
+          onShareCountChange={(count) =>
+            setLoad((current) =>
+              current.kind === "ready" && current.doc.share_count !== count
+                ? { ...current, doc: { ...current.doc, share_count: count } }
+                : current,
+            )
+          }
+        />
       )}
     </>
   );
 }
 
-function DocEditor({ doc, canRename, dirtyRef }: { doc: Document; canRename: boolean; dirtyRef: RefObject<boolean> }) {
+function DocEditor({
+  doc,
+  isOwner,
+  dirtyRef,
+  onShareCountChange,
+}: {
+  doc: Document;
+  isOwner: boolean;
+  dirtyRef: RefObject<boolean>;
+  onShareCountChange: (count: number) => void;
+}) {
   const [saved, setSaved] = useState(doc);
   const [titleDraft, setTitleDraft] = useState<string | null>(null);
   const [bodyDirty, setBodyDirty] = useState(false);
   const [edits, setEdits] = useState(0);
   const [unreadable, setUnreadable] = useState(false);
   const [phase, setPhase] = useState<SavePhase>({ kind: "idle" });
+  const [shareOpen, setShareOpen] = useState(false);
   const draft = useRef<JSONContent | null>(null);
   const acked = useRef<string | null>(null);
   const shown = useRef(doc.updated_at);
@@ -130,6 +160,7 @@ function DocEditor({ doc, canRename, dirtyRef }: { doc: Document; canRename: boo
   const title = titleDraft ?? server.title;
   const titleDirty = title.trim() !== server.title;
   const dirty = bodyDirty || titleDirty;
+  const shareCount = doc.share_count;
 
   const editor = useEditor({
     extensions: [StarterKit.configure({ link: false }), Pagination],
@@ -202,7 +233,7 @@ function DocEditor({ doc, canRename, dirtyRef }: { doc: Document; canRename: boo
     if (!dirty || unreadable || phase.kind === "saving") return;
     const nextTitle = title.trim();
     if (!nextTitle) {
-      setPhase({ kind: "error", message: "Title can't be empty" });
+      setPhase({ kind: "error", message: "Title can't be empty", retryable: true });
       return;
     }
     // The leave flush can run after TipTap has destroyed the editor, so the body comes from the onUpdate draft.
@@ -224,7 +255,15 @@ function DocEditor({ doc, canRename, dirtyRef }: { doc: Document; canRename: boo
       }
       setPhase({ kind: "idle" });
     } catch (err) {
-      setPhase({ kind: "error", message: `Save failed. ${errorMessage(err)}` });
+      const revoked = err instanceof ApiError && (err.status === 403 || err.status === 404);
+      setPhase({
+        kind: "error",
+        message:
+          err instanceof ApiError && err.status === 404
+            ? "Save failed. You no longer have access to this document."
+            : `Save failed. ${errorMessage(err)}`,
+        retryable: !revoked,
+      });
     }
   }
 
@@ -243,7 +282,9 @@ function DocEditor({ doc, canRename, dirtyRef }: { doc: Document; canRename: boo
   const autosave = useEffectEvent(() => save());
 
   useEffect(() => {
-    if (!dirty || unreadable || phase.kind === "saving") return;
+    if (!dirty || !title.trim() || unreadable || phase.kind === "saving" || (phase.kind === "error" && !phase.retryable)) {
+      return;
+    }
     const timer = setTimeout(autosave, phase.kind === "error" ? AUTOSAVE_RETRY_MS : AUTOSAVE_DELAY_MS);
     return () => clearTimeout(timer);
   }, [edits, title, dirty, unreadable, phase]);
@@ -303,15 +344,58 @@ function DocEditor({ doc, canRename, dirtyRef }: { doc: Document; canRename: boo
 
   return (
     <div className="mt-6">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        {isOwner ? (
+          <>
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant="secondary" className="bg-primary/10 text-primary">
+                Owner
+              </Badge>
+              <span className="text-xs text-muted-foreground">{shareCountLabel(shareCount)}</span>
+            </div>
+            <Button type="button" variant="outline" size="sm" onClick={() => setShareOpen(true)}>
+              <Users className="size-3.5" />
+              {shareCount > 0 ? `Share (${shareCount})` : "Share"}
+            </Button>
+          </>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant="secondary" className="text-muted-foreground">
+                <Users className="size-3" />
+                Shared with you
+              </Badge>
+              <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                <span
+                  aria-hidden
+                  className="grid size-4 shrink-0 place-items-center rounded-full text-[10px] font-medium text-white"
+                  style={{ backgroundColor: server.owner.color }}
+                >
+                  {initials(server.owner.name)}
+                </span>
+                Owned by {server.owner.name}
+              </span>
+            </div>
+            <span
+              className="text-xs text-muted-foreground"
+              title="Only the owner can rename or share this document"
+            >
+              Can edit
+            </span>
+          </>
+        )}
+      </div>
       <div className="flex items-center gap-4">
         <input
           value={title}
           onChange={(e) => setTitleDraft(e.target.value)}
-          readOnly={!canRename}
-          title={canRename ? undefined : "Only the owner can rename this document"}
+          readOnly={!isOwner}
+          title={isOwner ? undefined : "Only the owner can rename this document"}
           aria-label="Document title"
           placeholder="Untitled"
-          className="min-w-0 flex-1 rounded-md bg-transparent px-1 py-1 text-2xl font-semibold tracking-tight outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+          className={`min-w-0 flex-1 rounded-md bg-transparent px-1 py-1 text-2xl font-semibold tracking-tight outline-none focus-visible:ring-3 focus-visible:ring-ring/50 ${
+            !isOwner ? "cursor-default" : ""
+          }`}
         />
         <span role="status" className={`shrink-0 text-sm ${phase.kind === "error" ? "text-destructive" : "text-muted-foreground"}`}>
           {status}
@@ -369,6 +453,11 @@ function DocEditor({ doc, canRename, dirtyRef }: { doc: Document; canRename: boo
           <EditorContent editor={editor} className="relative" />
         </div>
       </div>
+      <ShareDialog
+        doc={isOwner && shareOpen ? { id: doc.id, title: server.title, owner: server.owner } : null}
+        onOpenChange={setShareOpen}
+        onShareCountChange={(_id, count) => onShareCountChange(count)}
+      />
     </div>
   );
 }

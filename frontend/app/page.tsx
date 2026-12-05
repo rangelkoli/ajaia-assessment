@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ChangeEvent, type ComponentProps } from "react";
-import { FileText, LogOut, Plus, Search, Upload, Users } from "lucide-react";
+import { FileText, LogOut, Plus, Search, Upload, UserPlus, Users } from "lucide-react";
 import {
   MAX_IMPORT_BYTES,
   clearToken,
@@ -14,10 +14,13 @@ import {
   type DocumentList,
   type DocumentSummary,
 } from "@/lib/api";
+import { initials, shareCountLabel } from "@/lib/format";
 import { useMe } from "@/lib/useMe";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { ShareDialog } from "@/components/share-dialog";
 
 type ListState =
   | { kind: "loading" }
@@ -27,6 +30,8 @@ type ListState =
 type Access = "owner" | "shared";
 type Row = DocumentSummary & { access: Access };
 type View = "all" | "owned" | "shared";
+
+const VIEW_ORDER: readonly View[] = ["all", "owned", "shared"];
 
 const VIEWS: Record<View, { label: string; empty: string; includes: (row: Row) => boolean }> = {
   all: { label: "All", empty: "No documents yet. Create one to get started.", includes: () => true },
@@ -61,15 +66,6 @@ function relativeTime(iso: string, now = Date.now()): string {
   return relativeFormat.format(Math.round(value), "year");
 }
 
-const initials = (name: string) =>
-  name
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((word) => word[0])
-    .join("")
-    .toUpperCase();
-
 export default function Home() {
   const state = useMe();
   const [logoutError, setLogoutError] = useState("");
@@ -101,7 +97,9 @@ export default function Home() {
             >
               {initials(state.account.name)}
             </span>
-            <span className="hidden truncate text-sm sm:block">{state.account.name}</span>
+            <span title={state.account.email} className="hidden truncate text-sm sm:block">
+              {state.account.name}
+            </span>
             <Button variant="ghost" size="sm" onClick={logout}>
               <LogOut />
               Log out
@@ -136,6 +134,7 @@ function Documents() {
   const [pending, setPending] = useState<"create" | "import" | null>(null);
   const [actionError, setActionError] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
+  const [shareTarget, setShareTarget] = useState<DocumentSummary | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -148,6 +147,21 @@ function Documents() {
       active = false;
     };
   }, []);
+
+  function updateShareCount(docId: number, count: number) {
+    setState((current) => {
+      if (current.kind !== "ready") return current;
+      const existing = current.list.owned.find((doc) => doc.id === docId);
+      if (!existing || existing.share_count === count) return current;
+      return {
+        ...current,
+        list: {
+          ...current.list,
+          owned: current.list.owned.map((doc) => (doc.id === docId ? { ...doc, share_count: count } : doc)),
+        },
+      };
+    });
+  }
 
   async function openNew(kind: "create" | "import", action: () => Promise<Document>, fallback: string) {
     setPending(kind);
@@ -215,13 +229,17 @@ function Documents() {
           <Table>
             <ul aria-hidden className="divide-y">
               {[0, 1, 2].map((i) => (
-                <li key={i} className="grid grid-cols-[1fr_auto] items-center gap-4 px-4 py-3 sm:grid-cols-[1fr_7rem_9rem]">
+                <li
+                  key={i}
+                  className="grid grid-cols-[1fr_auto] items-center gap-4 px-4 py-3 sm:grid-cols-[1fr_10.5rem_6.5rem_5rem]"
+                >
                   <div className="flex items-center gap-3">
                     <span className="size-8 shrink-0 rounded-md bg-muted" />
                     <span className="h-4 w-48 max-w-full animate-pulse rounded bg-muted" />
                   </div>
                   <span className="hidden sm:block" />
                   <span className="ml-auto h-4 w-20 animate-pulse rounded bg-muted" />
+                  <span className="hidden sm:block" />
                 </li>
               ))}
             </ul>
@@ -233,12 +251,17 @@ function Documents() {
           <AlertDescription>{state.message}</AlertDescription>
         </Alert>
       )}
-      {state.kind === "ready" && <DocumentTable list={state.list} />}
+      {state.kind === "ready" && <DocumentTable list={state.list} onShare={setShareTarget} />}
+      <ShareDialog
+        doc={shareTarget}
+        onOpenChange={(open) => !open && setShareTarget(null)}
+        onShareCountChange={updateShareCount}
+      />
     </>
   );
 }
 
-function DocumentTable({ list }: { list: DocumentList }) {
+function DocumentTable({ list, onShare }: { list: DocumentList; onShare: (doc: DocumentSummary) => void }) {
   const [view, setView] = useState<View>("all");
   const [query, setQuery] = useState("");
 
@@ -255,7 +278,7 @@ function DocumentTable({ list }: { list: DocumentList }) {
     <>
       <div className="mb-3 flex flex-wrap items-center gap-3">
         <div role="tablist" aria-label="Filter documents" className="inline-flex rounded-lg bg-muted p-0.5">
-          {(Object.keys(VIEWS) as View[]).map((v) => (
+          {VIEW_ORDER.map((v) => (
             <button
               key={v}
               type="button"
@@ -299,27 +322,54 @@ function DocumentTable({ list }: { list: DocumentList }) {
         ) : (
           <ul className="divide-y">
             {visible.map((doc) => (
-              <li key={doc.id}>
+              <li key={doc.id} className="flex items-center gap-4 pr-4 transition-colors hover:bg-muted/60 focus-within:bg-muted/60">
                 <Link
                   href={`/docs/${doc.id}`}
-                  className="grid grid-cols-[1fr_auto] items-center gap-4 px-4 py-3 outline-none transition-colors hover:bg-muted/60 focus-visible:bg-muted/60 sm:grid-cols-[1fr_7rem_9rem]"
+                  className="grid min-w-0 flex-1 grid-cols-[1fr_auto] items-center gap-4 py-3 pl-4 outline-none sm:grid-cols-[1fr_10.5rem_6.5rem]"
                 >
                   <span className="flex min-w-0 items-center gap-3">
-                    <span className="grid size-8 shrink-0 place-items-center rounded-md bg-muted text-muted-foreground">
-                      <FileText className="size-4" />
+                    <span
+                      className={`grid size-8 shrink-0 place-items-center rounded-md ${
+                        doc.access === "owner" ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground"
+                      }`}
+                    >
+                      {doc.access === "owner" ? <FileText className="size-4" /> : <Users className="size-4" />}
                     </span>
-                    <span className="truncate font-medium">{doc.title}</span>
+                    <span className="min-w-0">
+                      <span className="block truncate font-medium">{doc.title}</span>
+                      <span className="flex items-center gap-1.5 truncate text-xs text-muted-foreground">
+                        {doc.access === "owner" ? (
+                          shareCountLabel(doc.share_count)
+                        ) : (
+                          <>
+                            <span
+                              aria-hidden
+                              className="size-2 shrink-0 rounded-full"
+                              style={{ backgroundColor: doc.owner.color }}
+                            />
+                            <span className="truncate">Owned by {doc.owner.name}</span>
+                          </>
+                        )}
+                      </span>
+                    </span>
                   </span>
-                  <span className="hidden sm:block">
+                  <span className="hidden min-w-0 items-center gap-2 sm:flex">
                     {doc.access === "owner" ? (
-                      <span className="inline-flex rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
-                        Owner
-                      </span>
+                      <>
+                        <Badge variant="secondary" className="bg-primary/10 text-primary">
+                          Owner
+                        </Badge>
+                        {doc.share_count > 0 && (
+                          <span className="inline-flex items-center gap-1 text-xs text-muted-foreground tabular-nums">
+                            <Users className="size-3" />
+                            {doc.share_count}
+                          </span>
+                        )}
+                      </>
                     ) : (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
-                        <Users className="size-3" />
+                      <Badge variant="secondary" className="text-muted-foreground">
                         Shared
-                      </span>
+                      </Badge>
                     )}
                   </span>
                   <time
@@ -330,6 +380,22 @@ function DocumentTable({ list }: { list: DocumentList }) {
                     {relativeTime(doc.updated_at)}
                   </time>
                 </Link>
+                {doc.access === "owner" ? (
+                  <div className="flex shrink-0 justify-end sm:w-20">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => onShare(doc)}
+                      aria-label={`Share ${doc.title}`}
+                    >
+                      <UserPlus className="size-3.5" />
+                      <span className="hidden sm:inline">Share</span>
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="hidden sm:block sm:w-20" />
+                )}
               </li>
             ))}
           </ul>
@@ -342,10 +408,11 @@ function DocumentTable({ list }: { list: DocumentList }) {
 function Table({ children, ...props }: ComponentProps<"div">) {
   return (
     <div className="overflow-hidden rounded-lg border" {...props}>
-      <div className="hidden grid-cols-[1fr_7rem_9rem] gap-4 border-b bg-muted/40 px-4 py-2 text-xs font-medium text-muted-foreground sm:grid">
+      <div className="hidden grid-cols-[1fr_10.5rem_6.5rem_5rem] gap-4 border-b bg-muted/40 px-4 py-2 text-xs font-medium text-muted-foreground sm:grid">
         <span>Name</span>
         <span>Access</span>
         <span className="text-right">Last edited</span>
+        <span className="sr-only">Actions</span>
       </div>
       {children}
     </div>
