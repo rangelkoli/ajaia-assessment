@@ -1,3 +1,4 @@
+import json
 import logging
 from dataclasses import dataclass, field
 
@@ -5,7 +6,7 @@ import anyio
 from anyio import to_thread
 from anyio.abc import TaskGroup
 from fastapi import WebSocket, WebSocketDisconnect
-from pycrdt import TransactionEvent
+from pycrdt import Decoder, Encoder, TransactionEvent, YMessageType, create_awareness_message, read_message
 from pycrdt.websocket import YRoom
 from pycrdt.websocket.websocket_server import exception_logger
 from sqlalchemy import Engine
@@ -16,11 +17,39 @@ from app.models import Document, utcnow
 SAVE_INTERVAL = 2.0
 log = logging.getLogger(__name__)
 
+AwarenessEntry = tuple[int, int, dict | None]
+
+
+def read_awareness(update: bytes) -> list[AwarenessEntry]:
+    decoder = Decoder(update)
+    entries = []
+    for _ in range(decoder.read_var_uint()):
+        client_id, clock = decoder.read_var_uint(), decoder.read_var_uint()
+        state = json.loads(decoder.read_var_string())
+        if state is not None and not isinstance(state, dict):
+            raise ValueError("Awareness state must be an object or null")
+        entries.append((client_id, clock, state))
+    return entries
+
+
+def stamp_awareness(entries: list[AwarenessEntry], user: dict) -> bytes:
+    encoder = Encoder()
+    encoder.write_var_uint(len(entries))
+    for client_id, clock, state in entries:
+        encoder.write_var_uint(client_id)
+        encoder.write_var_uint(clock)
+        # ASCII-only JSON: pycrdt's Encoder writes the character count as the byte length.
+        encoder.write_var_string(json.dumps(None if state is None else {**state, "user": user}))
+    return encoder.to_bytes()
+
 
 class WebSocketChannel:
-    def __init__(self, websocket: WebSocket, user_id: int):
+    def __init__(self, websocket: WebSocket, user: dict, room: "Room"):
         self.websocket = websocket
-        self.user_id = user_id
+        self.user = user
+        self.user_id = user["id"]
+        self.room = room
+        self.joined = False
         self.closed = False
         self._send_lock = anyio.Lock()
 
@@ -32,14 +61,51 @@ class WebSocketChannel:
         return self
 
     async def __anext__(self) -> bytes:
+        if not self.joined:
+            self.joined = True
+            # YRoom only relays changes, so a newcomer would see the others only at their next 15 s renewal.
+            # Sent from here, after YRoom has added this channel to the room, so no change slips in between.
+            awareness = self.room.yroom.awareness
+            await self.send(create_awareness_message(awareness.encode_awareness_update(list(awareness.states))))
         try:
-            message = await self.recv()
+            while True:
+                message = await self.recv()
+                # A kicked client may keep sending before it acknowledges the close.
+                if self.closed:
+                    break
+                if message[0] != YMessageType.AWARENESS:
+                    return message
+                entries = [entry for entry in read_awareness(read_message(message[1:])) if self._claim(*entry)]
+                if entries:
+                    return create_awareness_message(stamp_awareness(entries, self.user))
         except Exception:
-            raise StopAsyncIteration() from None
-        # A kicked client may keep sending before it acknowledges the close.
-        if self.closed:
-            raise StopAsyncIteration()
-        return message
+            pass
+        raise StopAsyncIteration()
+
+    def _claim(self, client_id: int, clock: int, state: dict | None) -> bool:
+        owners = self.room.owners
+        owner = owners.get(client_id)
+        if owner is not self:
+            meta = self.room.yroom.awareness.meta.get(client_id)
+            # y-websocket relays every awareness change it applies, so another client's state comes back
+            # through this socket; a relay never carries a newer clock than the server already holds.
+            newer = meta is None or meta["clock"] < clock
+            if state is None or not newer or (owner is not None and owner.user_id != self.user_id):
+                return False
+        if state is None:
+            del owners[client_id]
+        else:
+            owners[client_id] = self
+        return True
+
+    def forget(self) -> None:
+        owned = [client_id for client_id, owner in self.room.owners.items() if owner is self]
+        for client_id in owned:
+            del self.room.owners[client_id]
+        awareness = self.room.yroom.awareness
+        # The "local" origin makes YRoom broadcast the removal, so others drop this user now
+        # instead of after Yjs's 30 s timeout.
+        awareness.remove_awareness_states([c for c in owned if c in awareness.states], "local")
 
     async def send(self, message: bytes) -> None:
         async with self._send_lock:
@@ -65,6 +131,7 @@ class WebSocketChannel:
 class Room:
     yroom: YRoom = field(default_factory=lambda: YRoom(exception_handler=exception_logger))
     channels: set[WebSocketChannel] = field(default_factory=set)
+    owners: dict[int, WebSocketChannel] = field(default_factory=dict)
     ready: anyio.Event = field(default_factory=anyio.Event)
     save_lock: anyio.Lock = field(default_factory=anyio.Lock)
     dirty: bool = False
@@ -81,12 +148,12 @@ class CollabHub:
         self._task_group = task_group
         self._rooms: dict[int, Room] = {}
 
-    async def serve(self, document_id: int, websocket: WebSocket, user_id: int) -> None:
-        channel = WebSocketChannel(websocket, user_id)
+    async def serve(self, document_id: int, websocket: WebSocket, user: dict) -> None:
         room = self._rooms.get(document_id)
         opener = room is None
         if room is None:
             room = self._rooms[document_id] = Room()
+        channel = WebSocketChannel(websocket, user, room)
         room.channels.add(channel)
         try:
             if opener:
@@ -106,6 +173,7 @@ class CollabHub:
             return
         for channel in [c for c in room.channels if c.user_id == user_id]:
             await channel.close(4403)
+            channel.forget()
 
     async def close(self) -> None:
         rooms, self._rooms = self._rooms, {}
@@ -131,6 +199,7 @@ class CollabHub:
 
     async def _leave(self, document_id: int, room: Room, channel: WebSocketChannel) -> None:
         room.channels.discard(channel)
+        channel.forget()
         if room.channels or self._rooms.get(document_id) is not room:
             return
         await self._save(document_id, room)

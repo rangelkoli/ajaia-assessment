@@ -2,7 +2,7 @@
 
 import { EditorContent, getSchema, useEditor, useEditorState, type ChainedCommands } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
-import Collaboration from "@tiptap/extension-collaboration";
+import Collaboration, { isChangeOrigin } from "@tiptap/extension-collaboration";
 import CollaborationCaret from "@tiptap/extension-collaboration-caret";
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -13,10 +13,12 @@ import { ApiError, expireSession, getDocument, getToken, renameDocument, type Ac
 import { openCollab, seed, type Collab } from "@/lib/collab";
 import { initials, shareCountLabel } from "@/lib/format";
 import { Pagination, pageCount } from "@/lib/pagination";
+import { usePresence, type Viewer } from "@/lib/presence";
 import { useMe } from "@/lib/useMe";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { PresenceAvatars } from "@/components/presence-avatars";
 import { ShareDialog } from "@/components/share-dialog";
 
 type LoadState =
@@ -174,6 +176,7 @@ function DocEditor({
   const shareCount = doc.share_count;
   const { label, canEdit, atRisk } = CONNECTION[connection];
   const unsynced = collab !== null && atRisk;
+  const presence = usePresence(collab?.provider.awareness ?? null, account.id);
 
   const onSynced = useEffectEvent((next: Collab) => {
     try {
@@ -199,6 +202,8 @@ function DocEditor({
     });
     next.provider.on("status", ({ status }) => {
       if (status === "disconnected") setConnection("offline");
+      // The server dropped this client's awareness when the old socket closed; a newer clock lets the re-announce win.
+      if (status === "connected") next.provider.awareness.setLocalState(next.provider.awareness.getLocalState());
     });
     next.provider.on("closed", ({ code }) => {
       if (code === AUTH_EXPIRED) {
@@ -301,10 +306,13 @@ function DocEditor({
               </Badge>
               <span className="text-xs text-muted-foreground">{shareCountLabel(shareCount)}</span>
             </div>
-            <Button type="button" variant="outline" size="sm" onClick={() => setShareOpen(true)}>
-              <Users className="size-3.5" />
-              {shareCount > 0 ? `Share (${shareCount})` : "Share"}
-            </Button>
+            <div className="flex min-w-0 items-center gap-3">
+              <PresenceAvatars viewers={presence.viewers} editing={presence.editing} />
+              <Button type="button" variant="outline" size="sm" onClick={() => setShareOpen(true)}>
+                <Users className="size-3.5" />
+                {shareCount > 0 ? `Share (${shareCount})` : "Share"}
+              </Button>
+            </div>
           </>
         ) : (
           <>
@@ -324,21 +332,27 @@ function DocEditor({
                 Owned by {server.owner.name}
               </span>
             </div>
-            {connection !== "revoked" && (
-              <span
-                className="text-xs text-muted-foreground"
-                title="Only the owner can rename or share this document"
-              >
-                Can edit
-              </span>
-            )}
+            <div className="flex min-w-0 items-center gap-3">
+              <PresenceAvatars viewers={presence.viewers} editing={presence.editing} />
+              {connection !== "revoked" && (
+                <span
+                  className="shrink-0 text-xs text-muted-foreground"
+                  title="Only the owner can rename or share this document"
+                >
+                  Can edit
+                </span>
+              )}
+            </div>
           </>
         )}
       </div>
       <div className="flex items-center gap-4">
         <input
           value={title}
-          onChange={(e) => setTitleDraft(e.target.value)}
+          onChange={(e) => {
+            setTitleDraft(e.target.value);
+            presence.announceEditing();
+          }}
           readOnly={!isOwner}
           title={isOwner ? undefined : "Only the owner can rename this document"}
           aria-label="Document title"
@@ -370,9 +384,10 @@ function DocEditor({
       {collab ? (
         <DocBody
           collab={collab}
-          user={{ name: account.name, color: account.color }}
+          user={{ id: account.id, name: account.name, color: account.color }}
           editable={canEdit && !unreadable}
           onContentError={() => setUnreadable(true)}
+          onLocalEdit={presence.announceEditing}
         />
       ) : (
         connection !== "revoked" && <p className="mt-8 text-sm text-muted-foreground">Loading document…</p>
@@ -391,11 +406,13 @@ function DocBody({
   user,
   editable,
   onContentError,
+  onLocalEdit,
 }: {
   collab: Collab;
-  user: { name: string; color: string };
+  user: Viewer;
   editable: boolean;
   onContentError: () => void;
+  onLocalEdit: () => void;
 }) {
   const editor = useEditor(
     {
@@ -407,6 +424,9 @@ function DocBody({
       immediatelyRender: false,
       enableContentCheck: true,
       onContentError,
+      onUpdate: ({ transaction }) => {
+        if (!isChangeOrigin(transaction)) onLocalEdit();
+      },
       editable,
       editorProps: {
         attributes: { "aria-label": "Document body" },

@@ -1,115 +1,96 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { getToken, parseAccount, type Account } from "@/lib/api";
+import type { WebsocketProvider } from "y-websocket";
+import type { Account } from "@/lib/api";
 
-const WS_URL = (process.env.NEXT_PUBLIC_WS_URL || "ws://localhost:8000/ws").replace(/\/$/, "");
+type Awareness = WebsocketProvider["awareness"];
+export type Viewer = Pick<Account, "id" | "name" | "color">;
+
 const EDITING_TTL_MS = 4000;
 const ANNOUNCE_INTERVAL_MS = 2000;
-const MAX_BACKOFF_MS = 15000;
-// Signed out or no access: reconnecting can't change the answer.
-const FINAL_CLOSE_CODES = new Set([4401, 4403]);
 
-type ServerMessage = { type: "presence"; viewers: Account[] } | { type: "editing"; userId: number };
-
-function parseMessage(data: unknown): ServerMessage | null {
-  if (typeof data !== "string") return null;
-  let payload: unknown;
-  try {
-    payload = JSON.parse(data);
-  } catch {
-    return null;
-  }
-  if (!payload || typeof payload !== "object" || !("type" in payload)) return null;
-  if (payload.type === "presence" && "viewers" in payload && Array.isArray(payload.viewers)) {
-    try {
-      return { type: "presence", viewers: payload.viewers.map(parseAccount) };
-    } catch {
-      return null;
-    }
-  }
-  if (payload.type === "editing" && "user_id" in payload && typeof payload.user_id === "number") {
-    return { type: "editing", userId: payload.user_id };
+function parseViewer(state: Record<string, unknown>): Viewer | null {
+  const user = state.user;
+  if (
+    user && typeof user === "object" &&
+    "id" in user && typeof user.id === "number" &&
+    "name" in user && typeof user.name === "string" &&
+    "color" in user && typeof user.color === "string"
+  ) {
+    return { id: user.id, name: user.name, color: user.color };
   }
   return null;
 }
 
 export function usePresence(
-  documentId: number,
+  awareness: Awareness | null,
   selfId: number,
-): { viewers: Account[]; editing: ReadonlySet<number>; announceEditing: () => void } {
-  const [viewers, setViewers] = useState<Account[]>([]);
+): { viewers: Viewer[]; editing: ReadonlySet<number>; announceEditing: () => void } {
+  const [viewers, setViewers] = useState<Viewer[]>([]);
   const [editing, setEditing] = useState<ReadonlySet<number>>(() => new Set());
-  const socketRef = useRef<WebSocket | null>(null);
-  const lastAnnounce = useRef(0);
+  const announced = useRef({ count: 0, at: 0 });
 
   useEffect(() => {
-    const editingTimers = new Map<number, ReturnType<typeof setTimeout>>();
-    let reconnect: ReturnType<typeof setTimeout> | undefined;
-    let attempt = 0;
-    let stopped = false;
+    if (!awareness) return;
+    const timers = new Map<number, ReturnType<typeof setTimeout>>();
+    let editingByClient = new Map<number, unknown>();
+    let present: Viewer[] = [];
+    let published = "";
 
-    const publishEditing = () => setEditing(new Set(editingTimers.keys()));
-    const stopEditing = (userId: number) => {
-      clearTimeout(editingTimers.get(userId));
-      editingTimers.delete(userId);
+    // Remote cursor moves fire "change" too; publishing only real changes keeps them from re-rendering the page.
+    const publish = () => {
+      const signature = JSON.stringify([present, [...timers.keys()]]);
+      if (signature === published) return;
+      published = signature;
+      setViewers(present);
+      setEditing(new Set(timers.keys()));
     };
     const markEditing = (userId: number) => {
-      clearTimeout(editingTimers.get(userId));
-      editingTimers.set(
+      clearTimeout(timers.get(userId));
+      timers.set(
         userId,
         setTimeout(() => {
-          editingTimers.delete(userId);
-          publishEditing();
+          timers.delete(userId);
+          publish();
         }, EDITING_TTL_MS),
       );
-      publishEditing();
     };
 
-    function connect() {
-      const socket = new WebSocket(`${WS_URL}/documents/${documentId}`);
-      socketRef.current = socket;
-      socket.onopen = () => socket.send(JSON.stringify({ type: "auth", token: getToken() }));
-      socket.onmessage = (event) => {
-        const message = parseMessage(event.data);
-        if (message?.type === "presence") {
-          attempt = 0;
-          const others = message.viewers.filter((viewer) => viewer.id !== selfId);
-          const present = new Set(others.map((viewer) => viewer.id));
-          for (const userId of editingTimers.keys()) if (!present.has(userId)) stopEditing(userId);
-          setViewers(others);
-          publishEditing();
-        } else if (message?.type === "editing" && message.userId !== selfId) {
-          markEditing(message.userId);
-        }
-      };
-      socket.onclose = (event) => {
-        if (stopped) return;
-        socketRef.current = null;
-        for (const userId of editingTimers.keys()) stopEditing(userId);
-        setViewers([]);
-        publishEditing();
-        if (FINAL_CLOSE_CODES.has(event.code)) return;
-        reconnect = setTimeout(connect, Math.min(1000 * 2 ** attempt, MAX_BACKOFF_MS));
-        attempt += 1;
-      };
-    }
+    const onChange = () => {
+      const byUser = new Map<number, Viewer>();
+      const seen = new Map<number, unknown>();
+      for (const [clientId, state] of awareness.getStates()) {
+        const viewer = parseViewer(state);
+        if (!viewer || viewer.id === selfId) continue;
+        if (!byUser.has(viewer.id)) byUser.set(viewer.id, viewer);
+        seen.set(clientId, state.editing);
+        if (editingByClient.has(clientId) && editingByClient.get(clientId) !== state.editing) markEditing(viewer.id);
+      }
+      editingByClient = seen;
+      for (const [userId, timer] of timers) {
+        if (byUser.has(userId)) continue;
+        clearTimeout(timer);
+        timers.delete(userId);
+      }
+      present = [...byUser.values()];
+      publish();
+    };
 
-    connect();
+    onChange();
+    awareness.on("change", onChange);
     return () => {
-      stopped = true;
-      clearTimeout(reconnect);
-      for (const timer of editingTimers.values()) clearTimeout(timer);
-      socketRef.current?.close();
-      socketRef.current = null;
+      awareness.off("change", onChange);
+      for (const timer of timers.values()) clearTimeout(timer);
+      setViewers([]);
+      setEditing(new Set());
     };
-  }, [documentId, selfId]);
+  }, [awareness, selfId]);
 
   const announceEditing = useCallback(() => {
-    const socket = socketRef.current;
     const now = Date.now();
-    if (socket?.readyState !== WebSocket.OPEN || now - lastAnnounce.current < ANNOUNCE_INTERVAL_MS) return;
-    lastAnnounce.current = now;
-    socket.send(JSON.stringify({ type: "editing" }));
-  }, []);
+    if (!awareness || now - announced.current.at < ANNOUNCE_INTERVAL_MS) return;
+    announced.current = { count: announced.current.count + 1, at: now };
+    awareness.setLocalStateField("editing", announced.current.count);
+  }, [awareness]);
 
   return { viewers, editing, announceEditing };
 }

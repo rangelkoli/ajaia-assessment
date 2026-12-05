@@ -1,11 +1,13 @@
+import json
 from dataclasses import replace
 
 import pytest
 from fastapi.testclient import TestClient
-from pycrdt import Doc
+from pycrdt import Doc, Encoder, YMessageType, create_awareness_message, handle_sync_message, read_message
 from sqlmodel import Session
 from starlette.websockets import WebSocketDisconnect
 
+from app.collab import read_awareness, stamp_awareness
 from app.main import create_app
 from app.models import Document
 from tests.conftest import auth, body_text, collab, read_text, receive_one, sync, write, write_text
@@ -21,6 +23,31 @@ def create_doc(client, headers, title="Live doc"):
 
 def share(client, doc_id, owner, email):
     assert client.post(f"/documents/{doc_id}/shares", json={"email": email}, headers=owner).status_code == 201
+
+
+def identity(client, headers):
+    me = client.get("/me", headers=headers).json()
+    return {key: me[key] for key in ("id", "name", "color")}
+
+
+def announce(ws, client_id, clock, state):
+    encoder = Encoder()
+    encoder.write_var_uint(1)
+    encoder.write_var_uint(client_id)
+    encoder.write_var_uint(clock)
+    encoder.write_var_string(json.dumps(state))
+    ws.send_bytes(create_awareness_message(encoder.to_bytes()))
+
+
+def awaited_state(ws, doc, client_id):
+    while True:
+        message = ws.receive_bytes()
+        if message[0] == YMessageType.AWARENESS:
+            for entry_id, _clock, state in read_awareness(read_message(message[1:])):
+                if entry_id == client_id:
+                    return state
+        elif (reply := handle_sync_message(message[1:], doc)) is not None:
+            ws.send_bytes(reply)
 
 
 def assert_closed(client, path, subprotocols, code):
@@ -117,3 +144,77 @@ def test_removing_share_closes_open_socket_with_4403(client, alice, bob):
         with pytest.raises(WebSocketDisconnect) as rejected:
             ws.receive_bytes()
     assert rejected.value.code == 4403
+
+
+def test_stamp_awareness_overwrites_user_and_keeps_removals():
+    user = {"id": 7, "name": "Zoë", "color": "#123456"}
+    update = stamp_awareness([(1, 3, {"user": {"name": "Mallory"}, "cursor": None}), (2, 5, None)], user)
+    assert read_awareness(update) == [(1, 3, {"user": user, "cursor": None}), (2, 5, None)]
+    with pytest.raises(ValueError):
+        read_awareness(b"\x01\x01\x01\x02[]")
+
+
+def test_awareness_carries_the_server_identity(client, alice, bob):
+    doc_id = create_doc(client, alice)
+    share(client, doc_id, alice, "bob@ajaia.test")
+    with collab(client, doc_id, alice) as alice_ws, collab(client, doc_id, bob) as bob_ws:
+        alice_doc, bob_doc = Doc(), Doc()
+        sync(alice_ws, alice_doc)
+        sync(bob_ws, bob_doc)
+        announce(bob_ws, bob_doc.client_id, 1, {"user": {"id": 1, "name": "Mallory", "color": "#000"}, "editing": 1})
+        state = awaited_state(alice_ws, alice_doc, bob_doc.client_id)
+    assert state == {"user": identity(client, bob), "editing": 1}
+
+
+def test_removing_share_removes_awareness(client, alice, bob):
+    bob_id = client.get("/me", headers=bob).json()["id"]
+    doc_id = create_doc(client, alice)
+    share(client, doc_id, alice, "bob@ajaia.test")
+    with collab(client, doc_id, alice) as alice_ws, collab(client, doc_id, bob) as bob_ws:
+        alice_doc, bob_doc = Doc(), Doc()
+        sync(alice_ws, alice_doc)
+        sync(bob_ws, bob_doc)
+        announce(bob_ws, bob_doc.client_id, 1, {})
+        assert awaited_state(alice_ws, alice_doc, bob_doc.client_id) is not None
+        assert client.delete(f"/documents/{doc_id}/shares/{bob_id}", headers=alice).status_code == 204
+        assert awaited_state(alice_ws, alice_doc, bob_doc.client_id) is None
+
+
+def test_dropped_socket_removes_awareness(client, alice, bob):
+    doc_id = create_doc(client, alice)
+    share(client, doc_id, alice, "bob@ajaia.test")
+    with collab(client, doc_id, alice) as alice_ws:
+        alice_doc, bob_doc = Doc(), Doc()
+        sync(alice_ws, alice_doc)
+        with collab(client, doc_id, bob) as bob_ws:
+            sync(bob_ws, bob_doc)
+            announce(bob_ws, bob_doc.client_id, 1, {})
+            assert awaited_state(alice_ws, alice_doc, bob_doc.client_id) is not None
+        assert awaited_state(alice_ws, alice_doc, bob_doc.client_id) is None
+
+
+def test_relayed_awareness_stays_with_its_owner(client, alice):
+    doc_id = create_doc(client, alice)
+    with collab(client, doc_id, alice) as first_ws:
+        first_doc, second_doc = Doc(), Doc()
+        sync(first_ws, first_doc)
+        with collab(client, doc_id, alice) as second_ws:
+            sync(second_ws, second_doc)
+            announce(first_ws, first_doc.client_id, 1, {"tab": 1})
+            relayed = awaited_state(second_ws, second_doc, first_doc.client_id)
+            announce(second_ws, first_doc.client_id, 1, relayed)
+            sync(second_ws, second_doc)
+        awareness = client.app.state.collab._rooms[doc_id].yroom.awareness
+        assert awareness.states[first_doc.client_id] == {"tab": 1, "user": identity(client, alice)}
+
+
+def test_newcomer_receives_current_awareness(client, alice, bob):
+    doc_id = create_doc(client, alice)
+    share(client, doc_id, alice, "bob@ajaia.test")
+    with collab(client, doc_id, alice) as alice_ws:
+        alice_doc, bob_doc = Doc(), Doc()
+        sync(alice_ws, alice_doc)
+        announce(alice_ws, alice_doc.client_id, 1, {})
+        assert awaited_state(alice_ws, alice_doc, alice_doc.client_id) is not None
+        with collab(client, doc_id, bob) as bob_ws:
+            assert awaited_state(bob_ws, bob_doc, alice_doc.client_id) == {"user": identity(client, alice)}

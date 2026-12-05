@@ -1,11 +1,11 @@
-import type { Account } from "@/lib/api";
 import { initials } from "@/lib/format";
+import type { Viewer } from "@/lib/presence";
 
 const MAX_AVATARS = 4;
 
 const firstName = (name: string) => name.trim().split(/\s+/)[0];
 
-export function PresenceAvatars({ viewers, editing }: { viewers: Account[]; editing: ReadonlySet<number> }) {
+export function PresenceAvatars({ viewers, editing }: { viewers: Viewer[]; editing: ReadonlySet<number> }) {
   if (viewers.length === 0) return null;
   const shown = viewers.slice(0, MAX_AVATARS);
   const hidden = viewers.slice(MAX_AVATARS);
