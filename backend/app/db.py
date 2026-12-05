@@ -1,7 +1,7 @@
 from collections.abc import Iterator
 
 from fastapi import Request
-from sqlalchemy import Engine
+from sqlalchemy import Engine, inspect, text
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, create_engine
 
@@ -14,6 +14,12 @@ def make_engine(url: str) -> Engine:
         return create_engine(url, **kwargs)
     # pre_ping: Neon closes idle connections, so check before reuse.
     return create_engine(url, pool_pre_ping=True)
+
+
+def add_document_content_column(engine: Engine) -> None:
+    if "content" not in {column["name"] for column in inspect(engine).get_columns("document")}:
+        with engine.begin() as connection:
+            connection.execute(text("ALTER TABLE document ADD COLUMN content JSON"))
 
 
 def get_session(request: Request) -> Iterator[Session]:

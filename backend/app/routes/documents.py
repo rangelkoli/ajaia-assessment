@@ -16,15 +16,18 @@ Title = Annotated[
 
 
 def empty_doc() -> dict[str, Any]:
-    return {"type": "doc", "content": []}
+    return {"type": "doc", "content": [{"type": "paragraph"}]}
 
 
 class DocumentCreate(BaseModel):
     title: Title = "Untitled document"
 
 
-class DocumentUpdate(BaseModel):
+class DocumentRename(BaseModel):
     title: Title
+
+
+class DocumentContent(BaseModel):
     content: dict[str, Any]
 
     @field_validator("content")
@@ -48,7 +51,9 @@ class DocumentSummary(BaseModel):
 
 
 class DocumentOut(DocumentSummary):
+    owner_id: int
     content: dict[str, Any]
+    seed_html: str | None
 
 
 class DocumentList(BaseModel):
@@ -58,8 +63,8 @@ class DocumentList(BaseModel):
 
 def document_out(document: Document) -> DocumentOut:
     return DocumentOut(
-        id=document.id, title=document.title,
-        content=document.content or empty_doc(), updated_at=document.updated_at,
+        id=document.id, title=document.title, owner_id=document.owner_id,
+        content=document.content or empty_doc(), seed_html=document.seed_html, updated_at=document.updated_at,
     )
 
 
@@ -100,11 +105,24 @@ def get_document(document_id: int, user: CurrentUser, session: DbSession) -> Doc
     return document_out(accessible_document(session, document_id, user))
 
 
-@router.put("/{document_id}")
-def update_document(document_id: int, body: DocumentUpdate, user: CurrentUser, session: DbSession) -> DocumentOut:
+@router.patch("/{document_id}")
+def rename_document(document_id: int, body: DocumentRename, user: CurrentUser, session: DbSession) -> DocumentOut:
     document = accessible_document(session, document_id, user)
+    if document.owner_id != user.id:
+        raise HTTPException(403, "Only the owner can rename this document")
     document.title = body.title
+    document.updated_at = utcnow()
+    session.add(document)
+    session.commit()
+    session.refresh(document)
+    return document_out(document)
+
+
+@router.put("/{document_id}/content")
+def save_content(document_id: int, body: DocumentContent, user: CurrentUser, session: DbSession) -> DocumentOut:
+    document = accessible_document(session, document_id, user)
     document.content = body.content
+    document.seed_html = None
     document.updated_at = utcnow()
     session.add(document)
     session.commit()

@@ -12,7 +12,7 @@ export type Account = {
 
 export type DocumentSummary = { id: number; title: string; updated_at: string };
 export type DocumentList = { owned: DocumentSummary[]; shared: DocumentSummary[] };
-export type Document = DocumentSummary & { content: JSONContent };
+export type Document = DocumentSummary & { owner_id: number; content: JSONContent; seed_html: string | null };
 
 export class ApiError extends Error {
   constructor(public readonly status: number, message: string) {
@@ -129,11 +129,15 @@ function parseSummary(item: unknown): DocumentSummary {
 
 function parseDocument(payload: unknown): Document {
   const summary = parseSummary(payload);
-  const content = (payload as { content?: unknown }).content;
-  if (!content || typeof content !== "object" || !("type" in content) || content.type !== "doc") {
+  const { owner_id, content, seed_html } = payload as { owner_id?: unknown; content?: unknown; seed_html?: unknown };
+  if (
+    typeof owner_id !== "number" ||
+    !content || typeof content !== "object" || !("type" in content) || content.type !== "doc" ||
+    (seed_html !== null && typeof seed_html !== "string")
+  ) {
     throw unexpectedResponse();
   }
-  return { ...summary, content: content as JSONContent };
+  return { ...summary, owner_id, content: content as JSONContent, seed_html };
 }
 
 export async function listDocuments(): Promise<DocumentList> {
@@ -156,6 +160,10 @@ export async function getDocument(id: string): Promise<Document> {
   return parseDocument(await api(`/documents/${encodeURIComponent(id)}`));
 }
 
-export async function updateDocument(id: number, body: { title: string; content: JSONContent }): Promise<Document> {
-  return parseDocument(await api(`/documents/${id}`, { method: "PUT", json: body }));
+export async function renameDocument(id: number, title: string): Promise<Document> {
+  return parseDocument(await api(`/documents/${id}`, { method: "PATCH", json: { title } }));
+}
+
+export async function saveContent(id: number, content: JSONContent): Promise<Document> {
+  return parseDocument(await api(`/documents/${id}/content`, { method: "PUT", json: { content } }));
 }

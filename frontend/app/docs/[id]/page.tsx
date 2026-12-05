@@ -10,8 +10,8 @@ import {
 import StarterKit from "@tiptap/starter-kit";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { ApiError, getDocument, updateDocument, type Document } from "@/lib/api";
+import { useEffect, useEffectEvent, useRef, useState, type RefObject } from "react";
+import { ApiError, getDocument, renameDocument, saveContent, type Document } from "@/lib/api";
 import { useMe } from "@/lib/useMe";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -28,10 +28,17 @@ const errorMessage = (error: unknown) => (error instanceof Error ? error.message
 
 export default function DocPage() {
   const me = useMe();
+  const dirtyRef = useRef(false);
 
   return (
     <main className="mx-auto w-full max-w-3xl px-6 py-8">
-      <Link href="/" className="text-sm text-muted-foreground hover:text-foreground">
+      <Link
+        href="/"
+        onClick={(e) => {
+          if (dirtyRef.current && !window.confirm("Leave with unsaved changes?")) e.preventDefault();
+        }}
+        className="text-sm text-muted-foreground hover:text-foreground"
+      >
         ← All documents
       </Link>
       {me.kind === "loading" && <p className="mt-8 text-sm text-muted-foreground">Loading document…</p>}
@@ -40,16 +47,16 @@ export default function DocPage() {
           <AlertDescription>{me.message}</AlertDescription>
         </Alert>
       )}
-      {me.kind === "ready" && <DocLoader />}
+      {me.kind === "ready" && <DocLoader accountId={me.account.id} dirtyRef={dirtyRef} />}
     </main>
   );
 }
 
-function DocLoader() {
+function DocLoader({ accountId, dirtyRef }: { accountId: number; dirtyRef: RefObject<boolean> }) {
   const { id } = useParams<{ id: string }>();
   const [load, setLoad] = useState<LoadState>({ kind: "loading" });
 
-  // Activity can restore a stale copy of this page; the refetch on show remounts the editor when the server is newer.
+  // Activity can restore a stale copy of this page; the refetch on show lets a clean editor pick up newer content.
   useEffect(() => {
     let active = true;
     getDocument(id).then(
@@ -84,27 +91,35 @@ function DocLoader() {
           <AlertDescription>Could not load document. {load.message}</AlertDescription>
         </Alert>
       )}
-      {load.kind === "ready" && <DocEditor key={load.doc.updated_at} doc={load.doc} />}
+      {load.kind === "ready" && (
+        <DocEditor key={load.doc.id} doc={load.doc} canRename={load.doc.owner_id === accountId} dirtyRef={dirtyRef} />
+      )}
     </>
   );
 }
 
-function DocEditor({ doc }: { doc: Document }) {
-  const [title, setTitle] = useState(doc.title);
-  const [dirty, setDirty] = useState(false);
+function DocEditor({ doc, canRename, dirtyRef }: { doc: Document; canRename: boolean; dirtyRef: RefObject<boolean> }) {
+  const [saved, setSaved] = useState(doc);
+  const [titleDraft, setTitleDraft] = useState<string | null>(null);
+  const [bodyDirty, setBodyDirty] = useState(false);
+  const [unreadable, setUnreadable] = useState(false);
   const [phase, setPhase] = useState<SavePhase>({ kind: "idle" });
-  const edits = useRef(0);
+  const bodyEdits = useRef(0);
   const draft = useRef<JSONContent | null>(null);
-
-  function markDirty() {
-    edits.current += 1;
-    setDirty(true);
-  }
+  const shown = useRef(doc.updated_at);
+  // A refetch on Activity show can be newer than our last save (another tab) or older (fetched before it).
+  const server = Date.parse(doc.updated_at) > Date.parse(saved.updated_at) ? doc : saved;
+  const title = titleDraft ?? server.title;
+  const titleDirty = title.trim() !== server.title;
+  const dirty = bodyDirty || titleDirty;
 
   const editor = useEditor({
     extensions: [StarterKit.configure({ link: false })],
-    content: doc.content,
+    // Server-converted HTML is seeded here because only the client has the editor schema.
+    content: doc.seed_html ?? doc.content,
     immediatelyRender: false,
+    enableContentCheck: true,
+    onContentError: () => setUnreadable(true),
     editorProps: { attributes: { "aria-label": "Document body" } },
     // Next's Activity hides this page on navigation; TipTap then destroys and recreates the editor from `content`.
     onCreate: ({ editor }) => {
@@ -112,9 +127,22 @@ function DocEditor({ doc }: { doc: Document }) {
     },
     onUpdate: ({ editor }) => {
       draft.current = editor.getJSON();
-      markDirty();
+      bodyEdits.current += 1;
+      setBodyDirty(true);
     },
   });
+
+  useEffect(() => {
+    if (!editor || bodyDirty || server.updated_at === shown.current) return;
+    shown.current = server.updated_at;
+    try {
+      editor.commands.setContent(server.seed_html ?? server.content, { emitUpdate: false });
+      draft.current = editor.getJSON();
+    } catch (error) {
+      // setContent throws on invalid content where initial content emits; report both the same way.
+      editor.emit("contentError", { editor, error: error as Error, disableCollaboration: () => {} });
+    }
+  }, [editor, bodyDirty, server]);
 
   const state = useEditorState({
     editor,
@@ -133,16 +161,27 @@ function DocEditor({ doc }: { doc: Document }) {
   });
 
   async function save() {
-    if (!editor || phase.kind === "saving") return;
-    if (!title.trim()) {
+    if (!editor || !dirty || unreadable || phase.kind === "saving") return;
+    const nextTitle = title.trim();
+    if (!nextTitle) {
       setPhase({ kind: "error", message: "Title can't be empty" });
       return;
     }
-    const editsAtSave = edits.current;
+    const editsAtSave = bodyEdits.current;
     setPhase({ kind: "saving" });
     try {
-      await updateDocument(doc.id, { title, content: editor.getJSON() });
-      if (edits.current === editsAtSave) setDirty(false);
+      if (titleDirty) {
+        const renamed = await renameDocument(doc.id, nextTitle);
+        shown.current = renamed.updated_at;
+        setSaved(renamed);
+        setTitleDraft((current) => (current?.trim() === renamed.title ? null : current));
+      }
+      if (bodyDirty) {
+        const stored = await saveContent(doc.id, editor.getJSON());
+        shown.current = stored.updated_at;
+        setSaved(stored);
+        if (bodyEdits.current === editsAtSave) setBodyDirty(false);
+      }
       setPhase({ kind: "idle" });
     } catch (err) {
       setPhase({ kind: "error", message: `Save failed. ${errorMessage(err)}` });
@@ -163,10 +202,14 @@ function DocEditor({ doc }: { doc: Document }) {
 
   useEffect(() => {
     if (!dirty) return;
+    dirtyRef.current = true;
     const warn = (e: BeforeUnloadEvent) => e.preventDefault();
     window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [dirty]);
+    return () => {
+      dirtyRef.current = false;
+      window.removeEventListener("beforeunload", warn);
+    };
+  }, [dirty, dirtyRef]);
 
   const status =
     phase.kind === "saving"
@@ -199,10 +242,9 @@ function DocEditor({ doc }: { doc: Document }) {
       <div className="flex items-center gap-4">
         <input
           value={title}
-          onChange={(e) => {
-            setTitle(e.target.value);
-            markDirty();
-          }}
+          onChange={(e) => setTitleDraft(e.target.value)}
+          readOnly={!canRename}
+          title={canRename ? undefined : "Only the owner can rename this document"}
           aria-label="Document title"
           placeholder="Untitled"
           className="min-w-0 flex-1 rounded-md bg-transparent px-1 py-1 text-2xl font-semibold tracking-tight outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
@@ -210,7 +252,7 @@ function DocEditor({ doc }: { doc: Document }) {
         <span role="status" className={`shrink-0 text-sm ${phase.kind === "error" ? "text-destructive" : "text-muted-foreground"}`}>
           {status}
         </span>
-        <Button size="lg" className="px-4" onClick={save} disabled={!editor || phase.kind === "saving"}>
+        <Button size="lg" className="px-4" onClick={save} disabled={!editor || !dirty || unreadable || phase.kind === "saving"}>
           Save
         </Button>
       </div>
@@ -242,6 +284,11 @@ function DocEditor({ doc }: { doc: Document }) {
         </button>
       </div>
 
+      {unreadable && (
+        <Alert variant="destructive" className="mt-4">
+          <AlertDescription>This document&apos;s content can&apos;t be displayed.</AlertDescription>
+        </Alert>
+      )}
       <EditorContent editor={editor} className="mt-4" />
     </div>
   );
